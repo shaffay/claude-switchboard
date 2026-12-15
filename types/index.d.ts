@@ -1,0 +1,46 @@
+export type Engine = 'antigravity' | 'codex' | 'grok'
+// What a chat goes to: one tool, the router, or Claude ('off').
+export type Target = Engine | 'auto' | 'off'
+export type Access = 'read' | 'edit' | 'full'
+export type Team = 'solo' | 'review' | 'team' | 'council'
+export type Ids = Record<Engine, string | null>
+export type Pick = { model: string | null; effort: string | null }
+export type Meter = { tokens: number | null; window: number | null }
+export type Model = { id: string; efforts: string[]; window: number | null }
+export type Catalog = Record<Engine, Model[]>
+export type Week = { percent: number; resetsAt: string | null }
+export type Limit = { label: string; percent: number }
+export type Limits = Record<Engine, Limit[]> & { at: number }
+export type Tools = Record<Engine, string | null>
+// What this chat has used of one tool, and that tool's limits when it first did.
+export type Spend = { tokens: number; turns: number; base: Limit[] | null }
+export type ChatSettings = {
+  access: Record<Engine, Access>
+  team: Team
+  compactAt: number
+  connectors: boolean
+}
+
+declare module 'claude-code' {
+  interface PluginState {
+    switchboard: {
+      ids: Ids
+      bound: Target | null
+      // The tool that answered last in this chat.
+      last: Engine | null
+      picks: Record<Engine, Pick>
+      meters: Record<Engine, Meter>
+      summaries: Record<Engine, string | null>
+      spend: Record<Engine, Spend>
+      settings: ChatSettings
+      catalog: Catalog
+      limits: Limits
+      tools: Tools
+      icons: Record<string, string>
+      busy: string | null
+      exempt: boolean
+      confirmFull: boolean
+      isSmall: boolean
+    }
+  }
+}

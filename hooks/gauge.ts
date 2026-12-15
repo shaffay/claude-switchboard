@@ -1,0 +1,40 @@
+import type { Engine } from '../types'
+
+const BLUE = '#4C8DFF'
+const AMBER = '#F5A524'
+const RED = '#F0506E'
+const TRACK = '#8a8f9840'
+
+export const toneColor = (percent: number) => (percent >= 92 ? RED : percent >= 75 ? AMBER : BLUE)
+
+// A hollow ring that fills clockwise from the top.
+export const ring = (percent: number | null, size = 38): string => {
+  const radius = 15
+  const whole = 2 * Math.PI * radius
+  const filled = Math.min(100, Math.max(0, percent ?? 0))
+  const arc = filled
+    ? `<circle cx="20" cy="20" r="${radius}" fill="none" stroke="${toneColor(filled)}" stroke-width="5" stroke-linecap="round" stroke-dasharray="${((whole * filled) / 100).toFixed(1)} ${whole.toFixed(1)}" transform="rotate(-90 20 20)"/>`
+    : ''
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 40 40"><circle cx="20" cy="20" r="${radius}" fill="none" stroke="${TRACK}" stroke-width="5"/>${arc}</svg>`
+}
+
+export type Mark = Engine | 'claude' | 'auto'
+
+// Plain stand-ins for a tool whose app is not installed here, and for Auto.
+const GLYPH: Record<Mark, { fill: string; body: string }> = {
+  claude: { fill: '#D97757', body: '<path d="M13 5v16M5 13h16M7.3 7.3l11.4 11.4M18.7 7.3 7.3 18.7" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>' },
+  codex: { fill: '#1f2328', body: '<path d="M9 9.5 5.5 13 9 16.5M17 9.5l3.5 3.5-3.5 3.5M14.5 8l-3 10" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>' },
+  grok: { fill: '#26282c', body: '<path d="M13 5.5 20 9.5v7L13 20.5 6 16.5v-7z" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/><path d="M6 9.5l7 4 7-4M13 13.5v7" stroke="#fff" stroke-width="1.6" fill="none"/>' },
+  antigravity: { fill: '#3b6df0', body: '<path d="M6 19 13 6l7 13" stroke="#fff" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>' },
+  auto: { fill: '#7a5af8', body: '<path d="M13 5c.6 4.6 2.4 6.4 7 7-4.6.6-6.4 2.4-7 7-.6-4.6-2.4-6.4-7-7 4.6-.6 6.4-2.4 7-7z" fill="#fff"/>' },
+}
+
+// The tool's own app icon when it could be read, else a stand-in; faded when the tool is missing.
+export const logo = (mark: Mark, png: string | undefined, isMissing: boolean, size = 26): string => {
+  const inner = png
+    ? `<image href="data:image/png;base64,${png}" width="26" height="26"/>`
+    : `<rect width="26" height="26" rx="6" fill="${GLYPH[mark].fill}"/>${GLYPH[mark].body}`
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 26 26"><g opacity="${isMissing ? 0.35 : 1}">${inner}</g></svg>`
+}

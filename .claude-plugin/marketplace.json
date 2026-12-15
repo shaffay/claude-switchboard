@@ -1,0 +1,14 @@
+{
+  "name": "claude-switchboard",
+  "owner": { "name": "Shaffay Bajwa", "url": "https://github.com/shaffay" },
+  "plugins": [
+    {
+      "name": "switchboard",
+      "source": "./",
+      "description": "Run chats on Codex, Grok Build or Antigravity from the Claude desktop app, with live limits, ring gauges and a reserve for your Claude week.",
+      "version": "1.0.0",
+      "category": "productivity",
+      "keywords": ["codex", "grok", "antigravity", "usage", "router"]
+    }
+  ]
+}

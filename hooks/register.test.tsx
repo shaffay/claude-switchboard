@@ -1,0 +1,144 @@
+import { expect, test } from 'claude-code/testing'
+import type { TestBody } from 'claude-code/testing'
+
+const STEP = { index: 0, model: 'claude', messageCount: 1 }
+const TOOLS = { paths: { codex: '/home/test/.local/bin/codex', grok: '/home/test/.local/bin/grok', antigravity: null } }
+
+const stand = (on: Parameters<TestBody>[1], seen: string[], history: string[] = [], weekUsed = 10, tools: unknown = TOOLS, found = true) => {
+  on('session.usage', () => ({
+    value: { startedAt: 0, context: { window: 200000, tokens: 40000 }, rateLimits: [{ kind: 'seven_day', percentUsed: weekUsed }, { kind: 'five_hour', percentUsed: 12 }] },
+  }))
+  on('store.get', (_, e) => ({ value: e.key === 'tools' ? tools : undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('env.get', () => ({ value: '/home/test' }))
+  on('fs.exists', () => ({ value: found }))
+  on('fs.ancestors', () => ({ value: [] }))
+  on('session.cwd', () => ({ value: '/work' }))
+  on('session.messages', () => ({
+    value: history.map(text => ({ role: 'user' as const, text, toolUses: [] })),
+  }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.step', async function* (_, e) {
+    seen.push('claude')
+    return { turnId: e.turnId, index: e.index, answer: 'claude', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  on('process.spawn', async function* (_, e) {
+    seen.push(e.argv[0] ?? '')
+    yield { stream: 'stdout', text: '{"text":"hello from grok","sessionId":"s1","usage":{"input_tokens":10,"output_tokens":2}}' }
+    return { value: { code: 0, signal: null } }
+  })
+}
+
+const turn = async ($: Parameters<TestBody>[0], turnId: string, text: string) => {
+  await $.turn.start({ turnId, text })
+  const stream = $.turn.step({ ...STEP, turnId })
+  let piece = await stream.next()
+  while (!piece.done) piece = await stream.next()
+  return piece.value.answer
+}
+
+const held = (on: Parameters<TestBody>[1], values: Record<string, unknown>) =>
+  on('state.get', (_, e, next) =>
+    e.key in values ? { value: { value: values[e.key], version: 1 } } : next(e),
+  )
+
+const mount = ($: Parameters<TestBody>[0]) =>
+  $.ui.mount({ plugin: 'switchboard', component: 'AbovePrompt', surface: 'desktop', props: {} as never })
+
+test('a chat switched to another tool is answered by it, and Claude is never asked', async ($, on) => {
+  const seen: string[] = []
+  stand(on, seen)
+
+  expect(await turn($, 't1', 'Task:\nSWITCH:grok\n(note)')).toContain('Connected to')
+  expect(await turn($, 't2', 'say hello')).toBe('hello from grok')
+  expect(seen.map(path => path.split('/').pop())).toEqual(['grok'])
+})
+
+test('an unbound chat still goes to Claude', async ($, on) => {
+  const seen: string[] = []
+  stand(on, seen)
+
+  expect(await turn($, 't1', 'hi')).toBe('claude')
+  expect(seen).toEqual(['claude'])
+})
+
+test('a chat opened earlier stays connected after a restart', async ($, on) => {
+  const seen: string[] = []
+  stand(on, seen, ['Task:\nBRIDGE:cursor\n(note)'])
+
+  expect(await turn($, 't1', 'say hello')).toBe('hello from grok')
+})
+
+test('at 95% of the week, a chat that is not switched is held back', async ($, on) => {
+  const seen: string[] = []
+  stand(on, seen, [], 95)
+
+  expect(await turn($, 't1', 'hi')).toContain('held back')
+  expect(seen).toEqual([])
+})
+
+test('a switched chat keeps working past the reserve', async ($, on) => {
+  const seen: string[] = []
+  stand(on, seen, [], 99)
+
+  await turn($, 't1', 'SWITCH:grok')
+  expect(await turn($, 't2', 'hello')).toBe('hello from grok')
+})
+
+test('every chat shows the tool logos, a switched one with its controls', async ($, on) => {
+  stand(on, [])
+
+  const ui = await mount($)
+  expect((await ui.find({ type: 'Button', key: 'to-codex' })) !== undefined).toBe(true)
+  expect((await ui.find({ type: 'Select', key: 'model' })) === undefined).toBe(true)
+  await ui.press({ key: 'to-codex' })
+  for (const key of ['model', 'effort', 'access', 'team', 'compactAt']) {
+    expect((await ui.find({ type: 'Select', key })) !== undefined).toBe(true)
+  }
+  expect((await ui.find({ type: 'Button', key: 'compact' })) !== undefined).toBe(true)
+  await ui.unmount()
+})
+
+test('the bar draws on every surface', async ($, on) => {
+  stand(on, [])
+  for (const surface of ['terminal', 'desktop', 'vscode'] as const) {
+    const ui = await $.ui.mount({ plugin: 'switchboard', component: 'AbovePrompt', surface, props: {} as never })
+    expect((await ui.find({ type: 'Button', key: 'to-codex' })) !== undefined).toBe(true)
+    await ui.unmount()
+  }
+})
+
+test('full access waits for a second yes', async ($, on) => {
+  stand(on, [])
+  held(on, { bound: 'codex' })
+
+  const ui = await mount($)
+  await ui.select({ key: 'access', value: 'full' })
+  expect((await ui.find({ type: 'Button', key: 'full-yes' })) !== undefined).toBe(true)
+  await ui.press({ key: 'full-no' })
+  expect((await ui.find({ type: 'Button', key: 'full-yes' })) === undefined).toBe(true)
+  await ui.unmount()
+})
+
+test('build and review uses a second tool to check the first', async ($, on) => {
+  const seen: string[] = []
+  stand(on, seen)
+  held(on, {
+    bound: 'grok',
+    settings: { access: { antigravity: 'read', codex: 'read', grok: 'read' }, team: 'review', compactAt: 0, connectors: false },
+  })
+
+  const reply = await turn($, 't1', 'say hello')
+  expect(reply).toContain('Review by')
+  expect(seen.length).toBe(2)
+  expect(seen[0]).not.toBe(seen[1])
+})
+
+test('a tool that is not installed says so instead of failing', async ($, on) => {
+  const seen: string[] = []
+  stand(on, seen, [], 10, { paths: { codex: null, grok: null, antigravity: null } }, false)
+  held(on, { bound: 'codex' })
+
+  expect(await turn($, 't1', 'say hello')).toContain('is not installed')
+  expect(seen).toEqual([])
+})

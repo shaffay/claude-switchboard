@@ -1,0 +1,87 @@
+import type { EngineInterface } from 'claude-code'
+
+import type { Engine, Limit, Limits, Tools } from '../types'
+
+export const NO_LIMITS: Limits = { antigravity: [], codex: [], grok: [], at: 0 }
+const STALE_MS = 5 * 60_000
+
+const percent = (value: number) => Math.round(Math.min(100, Math.max(0, value)))
+
+// Codex's own report: the weekly window first, then the 5-hour one.
+export const codexLimits = (text: string): Limit[] => {
+  try {
+    const data = JSON.parse(text) as Record<string, { usedPercent?: number; windowDurationMins?: number } | null> | null
+    return [data?.secondary, data?.primary].flatMap(one => {
+      if (!one || typeof one.usedPercent !== 'number') return []
+      return [{ label: (one.windowDurationMins ?? 0) >= 1440 ? 'week' : '5h', percent: percent(one.usedPercent) }]
+    })
+  } catch {
+    return []
+  }
+}
+
+export const grokLimits = (text: string): Limit[] => {
+  try {
+    const data = JSON.parse(text) as { period?: string; usedPercent?: number }
+    if (typeof data.usedPercent !== 'number') return []
+    return [{ label: data.period === 'weekly' ? 'week' : 'month', percent: percent(data.usedPercent) }]
+  } catch {
+    return []
+  }
+}
+
+type Bucket = { window?: string; remaining_fraction?: number }
+
+// Antigravity reports what is left, per model group. The first group is Gemini's.
+export const agyLimits = (text: string): Limit[] => {
+  try {
+    const data = JSON.parse(text) as { command?: { data?: { groups?: { name?: string; buckets?: Bucket[] }[] } } }
+    return (data.command?.data?.groups ?? []).flatMap((group, index) =>
+      (group.buckets ?? []).flatMap(bucket => {
+        if (typeof bucket.remaining_fraction !== 'number') return []
+        const window = bucket.window === 'weekly' ? 'week' : '5h'
+        return [{ label: index === 0 ? window : `Claude ${window}`, percent: percent(100 * (1 - bucket.remaining_fraction)) }]
+      }),
+    )
+  } catch {
+    return []
+  }
+}
+
+async function output($: EngineInterface, argv: string[]) {
+  try {
+    return (await $.process.run(argv, { timeoutMs: 45_000 })).stdout
+  } catch {
+    return ''
+  }
+}
+
+// Shared by every chat, so ten open sessions ask each tool once.
+export async function readLimits($: EngineInterface, tools: Tools, force: boolean): Promise<Limits> {
+  const stored = (await $.store.get('limits')) as Limits | undefined
+  const now = await $.clock.now()
+  if (!force && stored && now - stored.at < STALE_MS) return stored
+  const [codex, grok, antigravity] = await Promise.all([
+    tools.codex ? output($, ['/usr/bin/env', 'python3', '-I', `${$.plugin.root}/scripts/codex_limits.py`, tools.codex]) : '',
+    tools.grok ? output($, [tools.grok, 'usage', '--json']) : '',
+    tools.antigravity ? output($, [tools.antigravity, 'usage', '--json']) : '',
+  ])
+  const keep = (engine: Engine, found: Limit[]) => (found.length ? found : (stored?.[engine] ?? []))
+  const limits: Limits = {
+    codex: keep('codex', codexLimits(codex)),
+    grok: keep('grok', grokLimits(grok)),
+    antigravity: keep('antigravity', agyLimits(antigravity)),
+    at: now,
+  }
+  await $.store.set('limits', limits)
+
+  return limits
+}
+
+// The tightest of an engine's own limits (Antigravity's Claude group is separate).
+export const used = (limits: Limits, engine: Engine) =>
+  Math.max(0, ...limits[engine].filter(one => !one.label.startsWith('Claude')).map(one => one.percent))
+
+// The limit worth a ring: the weekly (or monthly) one, then the 5-hour one.
+export const longest = (limits: Limits, engine: Engine) => limits[engine].find(one => one.label === 'week' || one.label === 'month') ?? null
+export const shortest = (limits: Limits, engine: Engine) => limits[engine].find(one => one.label === '5h') ?? null

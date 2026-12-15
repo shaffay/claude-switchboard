@@ -1,0 +1,522 @@
+import { atom, read } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
+
+import type { Access, ChatSettings, Engine, Ids, Meter, Pick, Spend, Target, Team } from '../types'
+import { bar } from './bar'
+import { codexMeter, loadCatalog, NO_CATALOG, NO_METER } from './catalog'
+import { MAX_CALLS, instructions, request, serve } from './connectors'
+import { ENGINES, LABEL, command, parse } from './engines'
+import { held, reserve, week } from './guard'
+import { loadIcons } from './icons'
+import { NO_LIMITS, readLimits, used } from './limits'
+import { digest, project } from './project'
+import { route } from './router'
+import { findTools, NO_TOOLS } from './tools'
+
+const NO_IDS: Ids = { antigravity: null, codex: null, grok: null }
+const NO_PICK: Pick = { model: null, effort: null }
+const NO_PICKS: Record<Engine, Pick> = { antigravity: NO_PICK, codex: NO_PICK, grok: NO_PICK }
+const NO_METERS: Record<Engine, Meter> = { antigravity: NO_METER, codex: NO_METER, grok: NO_METER }
+const NO_SUMMARIES: Record<Engine, string | null> = { antigravity: null, codex: null, grok: null }
+const NO_SPEND_ONE: Spend = { tokens: 0, turns: 0, base: null }
+const NO_SPEND: Record<Engine, Spend> = { antigravity: NO_SPEND_ONE, codex: NO_SPEND_ONE, grok: NO_SPEND_ONE }
+const NO_SETTINGS: ChatSettings = {
+  access: { antigravity: 'read', codex: 'read', grok: 'read' },
+  team: 'solo',
+  compactAt: 0,
+  connectors: false,
+}
+
+const ids = atom({ plugin: 'switchboard', key: 'ids' } as const, NO_IDS)
+const bound = atom({ plugin: 'switchboard', key: 'bound' } as const, null)
+const last = atom({ plugin: 'switchboard', key: 'last' } as const, null)
+const picks = atom({ plugin: 'switchboard', key: 'picks' } as const, NO_PICKS)
+const meters = atom({ plugin: 'switchboard', key: 'meters' } as const, NO_METERS)
+const summaries = atom({ plugin: 'switchboard', key: 'summaries' } as const, NO_SUMMARIES)
+const spend = atom({ plugin: 'switchboard', key: 'spend' } as const, NO_SPEND)
+const settings = atom({ plugin: 'switchboard', key: 'settings' } as const, NO_SETTINGS)
+const catalog = atom({ plugin: 'switchboard', key: 'catalog' } as const, NO_CATALOG)
+const limits = atom({ plugin: 'switchboard', key: 'limits' } as const, NO_LIMITS)
+const tools = atom({ plugin: 'switchboard', key: 'tools' } as const, NO_TOOLS)
+const icons = atom({ plugin: 'switchboard', key: 'icons' } as const, {})
+const busy = atom({ plugin: 'switchboard', key: 'busy' } as const, null)
+const exempt = atom({ plugin: 'switchboard', key: 'exempt' } as const, false)
+const confirmFull = atom({ plugin: 'switchboard', key: 'confirmFull' } as const, false)
+const isSmall = atom({ plugin: 'switchboard', key: 'isSmall' } as const, false)
+
+const SHORTCUTS = [['ag', 'antigravity'], ['cx', 'codex'], ['gk', 'grok']] as const
+// BRIDGE: is the name this opener had before the plugin was called Switchboard.
+const OPENER = /^(?:SWITCH|BRIDGE):[ \t]*(antigravity|codex|grok|cursor|auto)\b/im
+const NO_NOTHING: Meter = NO_METER
+const SUMMARIZE =
+  'Summarize this conversation so it can continue in a new one: the goal, decisions, files touched, what is done and what is next. Under 300 words. Change nothing.'
+
+const toEngine = (word: string): Engine | null => {
+  const name = word.trim().toLowerCase()
+  if (name === 'agy') return 'antigravity'
+  if (name === 'cursor') return 'grok'
+  return (
+    SHORTCUTS.find(([short]) => short === name)?.[1] ??
+    ENGINES.find(engine => engine === name) ??
+    null
+  )
+}
+
+const toTarget = (word: string): Target | null => {
+  const name = word.trim().toLowerCase()
+  if (name === 'auto') return 'auto'
+  if (name === 'off' || name === 'claude') return 'off'
+  return toEngine(name)
+}
+
+// Every value is kept with the conversation, so it outlives an app restart.
+const saveId = async ($: EngineInterface, engine: Engine, id: string | null) =>
+  $.state.set({ plugin: 'switchboard', key: 'ids' } as const, { ...(await read($, ids)), [engine]: id }, { lasts: 'transcript' })
+const saveBound = async ($: EngineInterface, value: Target) =>
+  $.state.set({ plugin: 'switchboard', key: 'bound' } as const, value, { lasts: 'transcript' })
+const saveLast = async ($: EngineInterface, value: Engine | null) =>
+  $.state.set({ plugin: 'switchboard', key: 'last' } as const, value, { lasts: 'transcript' })
+const savePick = async ($: EngineInterface, engine: Engine, change: Partial<Pick>) => {
+  const all = await read($, picks)
+  await $.state.set({ plugin: 'switchboard', key: 'picks' } as const, { ...all, [engine]: { ...all[engine], ...change } }, { lasts: 'transcript' })
+}
+const saveSettings = async ($: EngineInterface, change: Partial<ChatSettings>) =>
+  $.state.set({ plugin: 'switchboard', key: 'settings' } as const, { ...(await read($, settings)), ...change }, { lasts: 'transcript' })
+const saveAccess = async ($: EngineInterface, target: Target, access: Access) => {
+  const now = (await read($, settings)).access
+  const chosen = ENGINES.filter(engine => target === 'auto' || engine === target)
+  await saveSettings($, { access: { ...now, ...Object.fromEntries(chosen.map(engine => [engine, access])) } })
+}
+const saveSummary = async ($: EngineInterface, engine: Engine, text: string | null) =>
+  $.state.set({ plugin: 'switchboard', key: 'summaries' } as const, { ...(await read($, summaries)), [engine]: text }, { lasts: 'transcript' })
+const setBusy = async ($: EngineInterface, text: string | null) =>
+  $.state.set({ plugin: 'switchboard', key: 'busy' } as const, text)
+
+// Where this chat goes, or null for Claude. A chat opened with an opener line is
+// found again from its history, should the stored value be gone.
+const linked = async ($: EngineInterface): Promise<Engine | 'auto' | null> => {
+  const stored = await read($, bound)
+  if (stored) return stored === 'off' ? null : stored
+
+  const opened = (await $.session.messages())
+    .filter(row => row.role === 'user')
+    .flatMap(row => OPENER.exec(row.text)?.[1] ?? [])
+    .at(-1)
+  const target = toTarget(opened ?? '')
+
+  return target === 'off' ? null : target
+}
+
+const meterFor = async ($: EngineInterface, engine: Engine, tokens: number | undefined) => {
+  const id = (await read($, ids))[engine]
+  const meter = engine === 'codex' && id ? await codexMeter($, id) : { ...NO_NOTHING, tokens: tokens ?? null }
+  const all = await read($, meters)
+  await $.state.set({ plugin: 'switchboard', key: 'meters' } as const, { ...all, [engine]: meter })
+}
+
+// What one call cost this chat, and the tool's own limits as they stood before it.
+const addSpend = async ($: EngineInterface, engine: Engine, spent: number, before: Spend['base']) => {
+  const all = await read($, spend)
+  const one = all[engine]
+  const base = one.base ?? (before?.length ? before : null)
+  await $.state.set({ plugin: 'switchboard', key: 'spend' } as const, { ...all, [engine]: { tokens: one.tokens + spent, turns: one.turns + 1, base } }, { lasts: 'transcript' })
+}
+
+const toolsNow = async ($: EngineInterface) => {
+  const known = await read($, tools)
+  if (Object.values(known).some(Boolean)) return known
+  const found = await findTools($)
+  await $.state.set({ plugin: 'switchboard', key: 'tools' } as const, found)
+
+  return found
+}
+
+type SendOptions = { access: Access; effort?: string; fresh?: boolean; extra?: string[] }
+
+// One call to one tool. A fresh call is a one-off and leaves the conversation as it was.
+const send = async ($: EngineInterface, engine: Engine, prompt: string, options: SendOptions) => {
+  const bin = (await toolsNow($))[engine]
+  if (!bin) {
+    return { isError: true, text: `**${LABEL[engine]} is not installed** on this computer. Install it, sign in once, then try again.` }
+  }
+  const id = options.fresh ? null : (await read($, ids))[engine]
+  const pick = (await read($, picks))[engine]
+  const before = (await read($, limits))[engine]
+  const argv = command(engine, prompt, id, options.access, { model: pick.model, effort: pick.effort ?? options.effort ?? null }, { bin, project: await project($), extra: options.extra ?? [] })
+  let stdout = ''
+  let stderr = ''
+
+  try {
+    for await (const chunk of $.process.spawn({ argv })) {
+      if (chunk.stream === 'stdout') stdout += chunk.text
+      else stderr = (stderr + chunk.text).slice(-2000)
+    }
+  } catch (error) {
+    return { isError: true, text: `**${LABEL[engine]} could not run:** ${String(error)}` }
+  }
+
+  const reply = parse(engine, stdout)
+  await addSpend($, engine, reply.spent, before)
+  if (!options.fresh) {
+    if (reply.id) await saveId($, engine, reply.id)
+    await meterFor($, engine, reply.tokens)
+  }
+
+  return reply.isError
+    ? { isError: true, text: `**${LABEL[engine]} problem:** ${reply.text || stderr.trim() || 'No reply came back.'}` }
+    : { isError: false, text: reply.text }
+}
+
+// The conversation turn: carries over what the tool has not seen, and serves connector calls.
+const converse = async ($: EngineInterface, engine: Engine, prompt: string, effort?: string) => {
+  const { access, connectors } = await read($, settings)
+  const summary = (await read($, summaries))[engine]
+  const isNew = !(await read($, ids))[engine] || (await read($, last)) !== engine
+  const earlier = summary ? `Summary of our earlier conversation:\n${summary}\n\n` : isNew ? await digest($, prompt) : ''
+  const extra = connectors ? await instructions($) : []
+  const options = { access: access[engine], extra, ...(effort ? { effort } : {}) }
+  // An existing conversation has had its briefing, so it hears of connectors here.
+  const hint = extra.length && (await read($, ids))[engine] ? `\n\n(${extra.join(' ')})` : ''
+
+  let reply = await send($, engine, earlier + prompt + hint, options)
+  for (let calls = 0; connectors && !reply.isError && calls < MAX_CALLS; calls++) {
+    const wanted = request(reply.text)
+    if (!wanted) break
+    await setBusy($, `${LABEL[engine]} is using ${wanted.server}…`)
+    reply = await send($, engine, await serve($, LABEL[engine], wanted), options)
+  }
+  if (!reply.isError) {
+    if (summary) await saveSummary($, engine, null)
+    await saveLast($, engine)
+  }
+
+  return reply
+}
+
+// A summary from the old conversation opens a new, much smaller one.
+const shrink = async ($: EngineInterface, engine: Engine) => {
+  if (!(await read($, ids))[engine]) return `Nothing to compact for ${LABEL[engine]} yet.`
+  const reply = await send($, engine, SUMMARIZE, { access: 'read' })
+  if (!reply.isError) {
+    await saveSummary($, engine, reply.text)
+    await saveId($, engine, null)
+    await meterFor($, engine, undefined)
+  }
+
+  return reply.isError ? reply.text : `Compacted. ${LABEL[engine]} carries a short summary into the next message.`
+}
+
+const compact = async ($: EngineInterface, engine: Engine) => {
+  if (await read($, busy)) return 'Still working on the last request.'
+  await setBusy($, 'Compacting…')
+  const note = await shrink($, engine)
+  await setBusy($, null)
+
+  return note
+}
+
+const restart = async ($: EngineInterface, engine: Engine) => {
+  await saveId($, engine, null)
+  await saveSummary($, engine, null)
+  await saveLast($, null)
+  await meterFor($, engine, undefined)
+}
+
+const refreshLimits = async ($: EngineInterface, force: boolean) => {
+  const found = await readLimits($, await toolsNow($), force)
+  await $.state.set({ plugin: 'switchboard', key: 'limits' } as const, found)
+}
+
+// Finds the tools again, their models and their app icons.
+const refreshAll = async ($: EngineInterface, force: boolean) => {
+  const found = await findTools($)
+  await $.state.set({ plugin: 'switchboard', key: 'tools' } as const, found)
+  await $.state.set({ plugin: 'switchboard', key: 'icons' } as const, await loadIcons($))
+  await $.state.set({ plugin: 'switchboard', key: 'catalog' } as const, await loadCatalog($, found))
+  await refreshLimits($, force)
+}
+
+// What was found on this computer, for when something does not show.
+const doctor = async ($: EngineInterface) => {
+  const found = await read($, tools)
+  const seen = await read($, limits)
+  const models = await read($, catalog)
+  const rows = ENGINES.map(engine => {
+    const figures = seen[engine].map(one => `${one.label} ${one.percent}%`).join(', ')
+    return found[engine]
+      ? `- ${LABEL[engine]}: ${found[engine]} · ${models[engine].length} models · limits: ${figures || 'not read'}`
+      : `- ${LABEL[engine]}: not installed`
+  })
+  const logos = Object.keys(await read($, icons)).join(', ')
+
+  return ['Switchboard found:', ...rows, `- App icons read: ${logos || 'none (plain stand-ins are drawn)'}`].join('\n')
+}
+
+// The other tools, the one with most room first.
+const others = async ($: EngineInterface, engine: Engine) => {
+  const now = await read($, limits)
+  const ready = await toolsNow($)
+  return ENGINES.filter(one => one !== engine && ready[one]).toSorted((a, b) => used(now, a) - used(now, b))
+}
+
+// The whole reply to one message, handed over piece by piece as each step ends.
+async function* answer($: EngineInterface, target: Engine | 'auto', prompt: string) {
+  const { team, compactAt, access } = await read($, settings)
+  try {
+    if (team === 'council') {
+      await setBusy($, 'Asking every tool…')
+      const earlier = await digest($, prompt)
+      const ready = await toolsNow($)
+      const running = ENGINES.filter(engine => ready[engine]).map(engine => ({ engine, reply: send($, engine, earlier + prompt, { access: 'read', fresh: true }) }))
+      for (const one of running) yield `### ${LABEL[one.engine]}\n${(await one.reply).text}\n\n`
+      return
+    }
+
+    let engine: Engine
+    let effort: string | undefined
+    if (target === 'auto') {
+      const chosen = route(prompt, await read($, limits), await read($, last), await toolsNow($))
+      engine = chosen.engine
+      effort = chosen.effort
+      yield `_Auto → ${LABEL[engine]}: ${chosen.why}._\n\n`
+    } else engine = target
+
+    const held = (await read($, meters))[engine].tokens
+    if (compactAt && held && held >= compactAt) {
+      await setBusy($, `Compacting ${LABEL[engine]} first…`)
+      yield `_${await shrink($, engine)}_\n\n`
+    }
+
+    const [second] = await others($, engine)
+    let task = prompt
+    if (team === 'team' && second) {
+      await setBusy($, `${LABEL[second]} is planning…`)
+      const plan = await send($, second, `${await digest($, prompt)}Plan this task in short numbered steps. Name the files and the risks. Do not do it.\n\n${prompt}`, { access: 'read', fresh: true })
+      if (!plan.isError) {
+        task = `${prompt}\n\nA plan from another assistant (check it, do not trust it blindly):\n${plan.text}`
+        yield `### Plan by ${LABEL[second]}\n${plan.text}\n\n### ${LABEL[engine]}\n`
+      }
+    }
+
+    await setBusy($, `${LABEL[engine]} is working…`)
+    const first = await converse($, engine, task, effort)
+    yield first.text
+    if (first.isError || team === 'solo' || !second) return
+
+    await setBusy($, `${LABEL[second]} is reviewing…`)
+    const review = await send($, second, `Another assistant was asked:\n${prompt}\n\nIt answered:\n${first.text}\n\nCheck that answer and, if files changed, the changes (git diff). Report real problems only. If there are none, reply with exactly LGTM.`, { access: 'read', fresh: true })
+    yield `\n\n### Review by ${LABEL[second]}\n${review.text}`
+    if (review.isError || /^\W*LGTM\W*$/i.test(review.text) || access[engine] === 'read') return
+
+    await setBusy($, `${LABEL[engine]} is fixing what the review found…`)
+    const fixed = await converse($, engine, `A reviewer reported:\n${review.text}\n\nFix what is valid. Say what you rejected and why.`, effort)
+    yield `\n\n### After review\n${fixed.text}`
+  } finally {
+    await setBusy($, null)
+    $.clock.after(0, () => void refreshLimits($, true))
+  }
+}
+
+export const register: Register = on => {
+  // The text of each main-loop turn, held until its first model step.
+  const typed = new Map<string, string>()
+
+  on('session.start', async ($, e, next) => {
+    await $.command.register({
+      name: 'switch',
+      description: 'Send this chat to Codex, Grok Build, Antigravity or Auto instead of Claude',
+      argumentHint: '[auto | codex | grok | antigravity | claude | read | edit | solo | review | team | council | new | compact | doctor | model <id> | effort <level>]',
+    })
+    await $.command.register({
+      name: 'reserve',
+      description: 'Keep the last part of your weekly Claude limit back for the other tools',
+      argumentHint: '[percent | off | use | stop]',
+    })
+    for (const [name, engine] of SHORTCUTS) {
+      await $.command.register({ name, description: `Ask ${LABEL[engine]} once (does not use Claude)`, argumentHint: '<task>' })
+    }
+    const opened = await linked($)
+    if (opened) await saveBound($, opened)
+    $.clock.after(0, () => void refreshAll($, false))
+
+    return next(e)
+  })
+
+  on('command.run', { command: 'switch' }, async ($, e) => {
+    const [word = '', value = ''] = e.args.trim().toLowerCase().split(/\s+/)
+    const picked = toTarget(word)
+    if (picked) await saveBound($, picked)
+    const now = await linked($)
+    if (now && (word === 'read' || word === 'edit')) await saveAccess($, now, word)
+    if (word === 'solo' || word === 'review' || word === 'team' || word === 'council') await saveSettings($, { team: word })
+
+    let note = ''
+    if (word === 'doctor') {
+      await refreshAll($, true)
+      note = await doctor($)
+    }
+    if (now && now !== 'auto' && word === 'new') await restart($, now)
+    if (now && now !== 'auto' && word === 'compact') note = await compact($, now)
+    if (now && now !== 'auto' && (word === 'model' || word === 'effort')) {
+      await savePick($, now, { [word]: value && value !== 'default' ? value : null })
+    }
+    const { access, team } = await read($, settings)
+
+    return {
+      text: note || (now === 'auto'
+        ? `Auto picks a tool for each message. Ultra: ${team}. /switch claude returns to Claude.`
+        : now
+          ? `This chat goes to ${LABEL[now]}: access ${access[now]}, ultra ${team}. /switch claude returns to Claude.`
+          : 'This chat goes to Claude.'),
+      isTextDisplayOnly: true,
+    }
+  })
+
+  on('command.run', { command: 'reserve' }, async ($, e) => {
+    const word = e.args.trim().toLowerCase()
+    const percent = Number(word.replace('%', ''))
+    if (word === 'off') await $.store.set('reserve', 0)
+    if (word && Number.isFinite(percent) && percent >= 0 && percent < 100) await $.store.set('reserve', percent)
+    if (word === 'use' || word === 'stop') {
+      await $.state.set({ plugin: 'switchboard', key: 'exempt' } as const, word === 'use', { lasts: 'transcript' })
+    }
+    const kept = await reserve($)
+    const now = await week($)
+
+    return {
+      text: [
+        kept ? `Reserve: the last ${kept}% of your week.` : 'Reserve is off.',
+        now ? `Week used: ${now.percent}%.` : 'No weekly figure read yet.',
+        (await read($, exempt)) ? 'This chat may spend the reserve.' : '',
+      ].join(' ').trim(),
+      isTextDisplayOnly: true,
+    }
+  })
+
+  for (const [name, engine] of SHORTCUTS) {
+    on('command.run', { command: name }, async ($, e) => ({
+      text: e.args.trim() ? (await converse($, engine, e.args.trim())).text : `Type your task after /${name}.`,
+      isTextDisplayOnly: true,
+    }))
+  }
+
+  // Keeps the shared weekly figure fresh for chats that have not asked Claude yet.
+  on('session.measure', async ($, e, next) => {
+    await week($)
+    return next(e)
+  })
+
+  on('turn.start', async (_, e, next) => {
+    if (!e.agentId) typed.set(e.turnId, e.text)
+
+    return next(e)
+  })
+
+  // Answering here without next() means no request is sent to Claude.
+  on('turn.step', async function* ($, e, next) {
+    let target: Engine | 'auto' | null = null
+    let text = ''
+    let opened: Target | null = null
+
+    if (!e.agentId) {
+      text = (typed.get(e.turnId) ?? '').trim()
+      typed.delete(e.turnId)
+      opened = toTarget(OPENER.exec(text)?.[1] ?? '')
+      if (opened) await saveBound($, opened)
+      target = await linked($)
+    }
+
+    if (!target) {
+      const stop = (await read($, exempt)) ? null : await held($)
+      if (stop === null) {
+        // Claude answering means the other tools have not seen what follows.
+        if (!e.agentId && (await read($, last))) await saveLast($, null)
+        return yield* next(e)
+      }
+      yield { kind: 'text' as const, index: 0, text: stop }
+      yield { kind: 'stop' as const, stopReason: 'end_turn' as const, usage: null }
+      return { turnId: e.turnId, index: e.index, answer: stop, toolUses: [], stopReason: 'end_turn' as const, usage: null }
+    }
+
+    let said = ''
+    if (opened) {
+      said = `Connected to **${opened === 'auto' ? 'Auto' : opened === 'off' ? 'Claude' : LABEL[opened]}**. Type your message here as usual.`
+      yield { kind: 'text' as const, index: 0, text: said }
+    } else if (!text) {
+      said = 'Nothing to send.'
+      yield { kind: 'text' as const, index: 0, text: said }
+    } else {
+      for await (const piece of answer($, target, text)) {
+        said += piece
+        yield { kind: 'text' as const, index: 0, text: piece }
+      }
+    }
+    yield { kind: 'stop' as const, stopReason: 'end_turn' as const, usage: null }
+
+    return { turnId: e.turnId, index: e.index, answer: said, toolUses: [], stopReason: 'end_turn' as const, usage: null }
+  })
+
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const stored = await read($, bound)
+    const target: Target = stored ?? 'off'
+    const current = target === 'off' || target === 'auto' ? await read($, last) : target
+    const usage = await $.session.usage()
+    const rate = usage.rateLimits
+    const week5 = rate.find(one => one.kind === 'five_hour')
+    const week7 = rate.find(one => one.kind === 'seven_day')
+    const claude = {
+      context: { tokens: usage.context.tokens ?? null, window: usage.context.window || null },
+      limits: [
+        ...(week5 ? [{ label: '5h', percent: Math.round(week5.percentUsed) }] : []),
+        ...(week7 ? [{ label: 'week', percent: Math.round(week7.percentUsed) }] : []),
+      ],
+    }
+    const view = {
+      target,
+      current: target === 'off' ? null : current,
+      pick: current && target !== 'off' ? (await read($, picks))[current] : NO_PICK,
+      meter: current && target !== 'off' ? (await read($, meters))[current] : NO_METER,
+      models: current && target !== 'off' ? (await read($, catalog))[current] : [],
+      settings: await read($, settings),
+      limits: await read($, limits),
+      tools: await read($, tools),
+      icons: await read($, icons),
+      spend: await read($, spend),
+      claude,
+      busy: await read($, busy),
+      confirmFull: await read($, confirmFull),
+      isSmall: await read($, isSmall),
+    }
+
+    // Other mods draw here too, so theirs stay above the bar.
+    const beneath = await next(e)
+    const { Box } = $.ui.resolve(e)
+    const ours = await bar($, e, view, {
+      choose: value => void saveBound($, value),
+      pick: (engine, change) => void savePick($, engine, change),
+      access: value => {
+        const asking = value === 'full'
+        void $.state.set({ plugin: 'switchboard', key: 'confirmFull' } as const, asking)
+        if (!asking) void saveAccess($, target, value)
+      },
+      allowFull: isAllowed => {
+        void $.state.set({ plugin: 'switchboard', key: 'confirmFull' } as const, false)
+        if (isAllowed) void saveAccess($, target, 'full')
+      },
+      team: (team: Team) => void saveSettings($, { team }),
+      compactAt: compactAt => void saveSettings($, { compactAt }),
+      connectors: () => void read($, settings).then(was => saveSettings($, { connectors: !was.connectors })),
+      compact: engine => $.clock.after(0, () => void compact($, engine).then(note => $.ui.toast(note))),
+      restart: engine => void restart($, engine),
+      refresh: () => $.clock.after(0, () => void refreshAll($, true)),
+      resize: () => void read($, isSmall).then(was => $.state.set({ plugin: 'switchboard', key: 'isSmall' } as const, !was)),
+    })
+
+    return (
+      <Box flexDirection="column">
+        {beneath}
+        {ours}
+      </Box>
+    )
+  })
+}
