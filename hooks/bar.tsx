@@ -16,11 +16,17 @@ const TABS: { value: Target; mark: Mark; name: string }[] = [
   { value: 'grok', mark: 'grok', name: 'Grok Build' },
   { value: 'antigravity', mark: 'antigravity', name: 'Antigravity' },
 ]
+// What each level lets a tool do, in words that say what stops working.
 const ACCESS = [
-  { value: 'read', label: 'Read only' },
-  { value: 'edit', label: 'Edit files' },
-  { value: 'full', label: 'Full access' },
+  { value: 'read', label: '🔒 Read only: answers, changes nothing' },
+  { value: 'edit', label: '✎ Edit only: edits files, runs no commands' },
+  { value: 'full', label: '⚡ Full access: edits, commands, git push (bypass)' },
 ]
+const SHORT: Record<Access, { text: string; color?: string }> = {
+  read: { text: '🔒 Read only' },
+  edit: { text: '✎ Edit only', color: 'warning' },
+  full: { text: '⚡ Full access', color: 'error' },
+}
 const TEAM = [
   { value: 'solo', label: 'Ultra: off' },
   { value: 'review', label: 'Build + review' },
@@ -52,7 +58,9 @@ export type BarView = {
   now: number
   open: string[]
   busy: string | null
-  confirmFull: boolean
+  confirmFull: 'chat' | 'all' | null
+  blocked: boolean
+  bypassAll: boolean
   efforts: string[]
 }
 
@@ -60,6 +68,8 @@ export type BarActions = {
   choose: (target: Target) => void
   pick: (engine: Engine, change: { model?: string | null; effort?: string | null }) => void
   access: (access: Access) => void
+  cycle: () => void
+  bypassAll: () => void
   allowFull: (isAllowed: boolean) => void
   team: (team: Team) => void
   compactAt: (tokens: number) => void
@@ -158,7 +168,7 @@ export async function bar($: EngineInterface, e: RenderInput, view: BarView, act
   const engine = target === 'off' || target === 'auto' ? null : target
   const options = (values: string[]) => [DEFAULT, ...values].map(value => ({ value, label: value }))
   const orNull = (value: string) => (value === DEFAULT ? null : value)
-  const access = engine ? settings.access[engine] : settings.access.codex
+  const access: Access = view.bypassAll ? 'full' : engine ? settings.access[engine] : settings.access.codex
   const gauges = gaugesOf(view)
   const isOpen = (panel: string) => open.includes(panel)
 
@@ -194,6 +204,16 @@ export async function bar($: EngineInterface, e: RenderInput, view: BarView, act
             <Text weight="semibold">{title}</Text>
             <Text size="caption" dimColor>{subtitle}</Text>
           </Box>
+          {target !== 'off' ? (
+            <Box key="permission" marginLeft="sm">
+              <Button
+                key="cycle"
+                variant="secondary"
+                label={`${SHORT[access].text}${view.bypassAll ? ' · every chat' : ''}`}
+                onPress={() => act.cycle()}
+              />
+            </Box>
+          ) : null}
         </Box>
 
         <Box key="gauges" flexDirection="row" alignItems="center" justifyContent="space-evenly" gap="xl" flexGrow={1}>
@@ -261,11 +281,20 @@ export async function bar($: EngineInterface, e: RenderInput, view: BarView, act
         </Text>
       ) : null}
 
+      {view.blocked && access !== 'full' && target !== 'off' ? (
+        <Box key="blocked" flexDirection="row" alignItems="center" gap="sm" flexWrap="wrap">
+          <Text color="warning">
+            The last request may have been stopped by Access ({SHORT[access].text}). A command such as git push needs Full access.
+          </Text>
+          <Button key="blocked-fix" variant="primary" label="⚡ Allow full access" onPress={() => act.access('full')} />
+        </Box>
+      ) : null}
+
       {view.confirmFull ? (
         <Box key="confirm" flexDirection="row" alignItems="center" gap="sm" flexWrap="wrap">
           <Text color="error">
-            Full access lets {engine ? LABEL[engine] : 'every tool'} run any command on this computer without asking, including
-            deleting files. There is no undo.
+            Full access lets {view.confirmFull === 'all' ? 'every tool, in every chat,' : engine ? LABEL[engine] : 'every tool'} run any
+            command on this computer without asking, including deleting files and pushing code. There is no undo.
           </Text>
           <Button key="full-yes" label="Turn on" onPress={() => act.allowFull(true)} />
           <Button key="full-no" label="Cancel" variant="primary" onPress={() => act.allowFull(false)} />
@@ -307,6 +336,7 @@ export async function bar($: EngineInterface, e: RenderInput, view: BarView, act
           {isOpen('options') ? (
             <Box key="d-options" flexDirection="column" gap="xs" alignItems="flex-start">
               <Text size="caption" weight="semibold" dimColor>OPTIONS</Text>
+              <Button key="bypass" plain label={`${view.bypassAll ? '☑' : '☐'} Full access in every chat (bypass all permissions)`} onPress={() => act.bypassAll()} />
               <Button key="connectors" plain label={`${settings.connectors ? '☑' : '☐'} Let the tool use my Claude connectors (asks every time)`} onPress={() => act.connectors()} />
             </Box>
           ) : null}

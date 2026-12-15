@@ -2,13 +2,16 @@ import { expect, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
 const STEP = { index: 0, model: 'claude', messageCount: 1 }
+let lastArgv: string[] = []
+let storeValues: Record<string, unknown> = {}
 const TOOLS = { paths: { codex: '/home/test/.local/bin/codex', grok: '/home/test/.local/bin/grok', antigravity: null } }
 
-const stand = (on: Parameters<TestBody>[1], seen: string[], history: string[] = [], weekUsed = 10, tools: unknown = TOOLS, found = true) => {
+const stand = (on: Parameters<TestBody>[1], seen: string[], history: string[] = [], weekUsed = 10, tools: unknown = TOOLS, found = true, reply?: string) => {
   on('session.usage', () => ({
     value: { startedAt: 0, context: { window: 200000, tokens: 40000 }, rateLimits: [{ kind: 'seven_day', percentUsed: weekUsed }, { kind: 'five_hour', percentUsed: 12 }] },
   }))
-  on('store.get', (_, e) => ({ value: e.key === 'tools' ? tools : undefined }))
+  storeValues = {}
+  on('store.get', (_, e) => ({ value: e.key === 'tools' ? tools : storeValues[e.key] }))
   on('store.set', () => ({ value: undefined }))
   on('clock.now', () => ({ value: 1_000_000 }))
   on('env.get', () => ({ value: '/home/test' }))
@@ -25,7 +28,8 @@ const stand = (on: Parameters<TestBody>[1], seen: string[], history: string[] = 
   })
   on('process.spawn', async function* (_, e) {
     seen.push(e.argv[0] ?? '')
-    yield { stream: 'stdout', text: '{"text":"hello from grok","sessionId":"s1","usage":{"input_tokens":10,"output_tokens":2}}' }
+    lastArgv = e.argv
+    yield { stream: 'stdout', text: reply ?? '{"text":"hello from grok","sessionId":"s1","usage":{"input_tokens":10,"output_tokens":2}}' }
     return { value: { code: 0, signal: null } }
   })
 }
@@ -118,6 +122,36 @@ test('full access waits for a second yes', async ($, on) => {
   expect((await ui.find({ type: 'Button', key: 'full-yes' })) !== undefined).toBe(true)
   await ui.press({ key: 'full-no' })
   expect((await ui.find({ type: 'Button', key: 'full-yes' })) === undefined).toBe(true)
+  await ui.unmount()
+})
+
+test('a request that was blocked by the Access level says what to change', async ($, on) => {
+  stand(on, [], [], 10, TOOLS, true, '{"conversation_id":"c1","response":"","usage":{}}')
+  held(on, { bound: 'grok' })
+
+  const reply = await turn($, 't1', 'git push this')
+  expect(reply).toContain('Full access')
+  expect(lastArgv.join(' ')).toContain('plan')
+})
+
+test('full access in every chat lets a tool run commands without asking', async ($, on) => {
+  stand(on, [])
+  held(on, { bound: 'codex' })
+  storeValues = { bypassAll: true }
+
+  await turn($, 't1', 'git push this')
+  expect(lastArgv.join(' ')).toContain('danger-full-access')
+})
+
+test('the permission button steps through the levels and asks before Full access', async ($, on) => {
+  stand(on, [])
+  held(on, { bound: 'codex' })
+
+  const ui = await mount($)
+  await ui.press({ key: 'cycle' })
+  expect((await ui.find({ type: 'Button', key: 'full-yes' })) === undefined).toBe(true)
+  await ui.press({ key: 'cycle' })
+  expect((await ui.find({ type: 'Button', key: 'full-yes' })) !== undefined).toBe(true)
   await ui.unmount()
 })
 

@@ -40,7 +40,12 @@ declare module 'claude-code' {
       icons: Record<string, string>
       busy: string | null
       exempt: boolean
-      confirmFull: boolean
+      // Asking before Full access: for this chat only, or for every chat.
+      confirmFull: 'chat' | 'all' | null
+      // The last request was probably stopped by the Access level.
+      blocked: boolean
+      // Full access in every chat, kept in the plugin's own store and mirrored here so the bar redraws.
+      bypassAll: boolean
       // Which detail panels are open: limits, chat, tools, options.
       open: string[]
     }

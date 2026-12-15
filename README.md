@@ -14,7 +14,8 @@ Switchboard adds a control bar above the prompt in the Claude desktop app and Cl
 - **Usage of this chat.** How many messages and tokens this chat has used on each tool, and how far that moved the tool's own limit.
 - **Every limit at a glance.** Claude, Codex, Grok Build and Antigravity, read from each tool's own usage report. No tokens or logins are read by the plugin.
 - **Auto.** Picks a tool per message: design work to Antigravity, code work to Codex, quick questions to Grok Build. It skips a tool that is nearly at its limit and any tool that is not installed.
-- **Model, effort and access per tool.** Read only, Edit files, or Full access (asks you to confirm first).
+- **Clear permissions.** A coloured button in the bar shows the level and steps through it: 🔒 Read only, ✎ Edit only (edits files, runs no commands), ⚡ Full access (edits, commands, `git push`; asks you to confirm first). If a request is stopped by the level, the bar says so and offers one click to allow Full access. Turn on **Full access in every chat** under Options to bypass permissions everywhere.
+- **Model and effort per tool.**
 - **Ultra modes.** Build + review (a second tool checks the first), Plan + build + review, or Ask all three.
 - **Compact.** One button, or Auto-compact at 50k, 100k, 200k or 400k tokens. The old conversation becomes a short summary that opens a fresh, small one.
 - **A reserve for Claude.** Other chats stop at 95% of your weekly Claude limit so the last 5% stays free for switching. `/reserve 10` changes it, `/reserve off` removes it. It only applies when another tool is installed.
@@ -57,7 +58,7 @@ Switchboard is a Claude Code mod. When a chat is switched, it answers the turn i
 
 ## Good to know
 
-- **Access.** Read only is the default. Edit files lets the tool change files in the project. Full access lets it run any command without asking. It is off until you confirm.
+- **Access.** Read only is the default. Edit only lets the tool change files but not run commands, so `git push` is refused. Full access (bypass) lets it run any command without asking. It is off until you confirm. `/switch full` and `/switch bypass` do the same from the keyboard.
 - **Privacy.** What you type, and the recent chat when you switch, is sent to the provider of the tool you pick, under that provider's terms.
 - **Claude connectors** run through Claude's own connection. Switchboard asks before each call and never calls one on its own.
 - Images and attachments are not passed to the other tools. Replies arrive whole, not streamed.

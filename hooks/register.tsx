@@ -41,13 +41,18 @@ const tools = atom({ plugin: 'switchboard', key: 'tools' } as const, NO_TOOLS)
 const icons = atom({ plugin: 'switchboard', key: 'icons' } as const, {})
 const busy = atom({ plugin: 'switchboard', key: 'busy' } as const, null)
 const exempt = atom({ plugin: 'switchboard', key: 'exempt' } as const, false)
-const confirmFull = atom({ plugin: 'switchboard', key: 'confirmFull' } as const, false)
+const confirmFull = atom({ plugin: 'switchboard', key: 'confirmFull' } as const, null)
+const blocked = atom({ plugin: 'switchboard', key: 'blocked' } as const, false)
+const bypassAll = atom({ plugin: 'switchboard', key: 'bypassAll' } as const, false)
 const open = atom({ plugin: 'switchboard', key: 'open' } as const, [] as string[])
 
 const SHORTCUTS = [['ag', 'antigravity'], ['cx', 'codex'], ['gk', 'grok']] as const
 // BRIDGE: is the name this opener had before the plugin was called Switchboard.
 const OPENER = /^(?:SWITCH|BRIDGE):[ \t]*(antigravity|codex|grok|cursor|auto)\b/im
 const NO_NOTHING: Meter = NO_METER
+// A tool that was stopped by its permissions usually says one of these.
+const REFUSED = /permission|not granted|not allowed|denied|approval|sandbox|read-only|network access|refused|can't run|cannot run/i
+const NEXT_LEVEL: Record<Access, Access> = { read: 'edit', edit: 'full', full: 'read' }
 const SUMMARIZE =
   'Summarize this conversation so it can continue in a new one: the goal, decisions, files touched, what is done and what is next. Under 300 words. Change nothing.'
 
@@ -91,6 +96,15 @@ const saveSummary = async ($: EngineInterface, engine: Engine, text: string | nu
   $.state.set({ plugin: 'switchboard', key: 'summaries' } as const, { ...(await read($, summaries)), [engine]: text }, { lasts: 'transcript' })
 const setBusy = async ($: EngineInterface, text: string | null) =>
   $.state.set({ plugin: 'switchboard', key: 'busy' } as const, text)
+
+// Full access in every chat, when the person has turned that on.
+const isBypassAll = async ($: EngineInterface) => (await $.store.get('bypassAll')) === true
+const setBypassAll = async ($: EngineInterface, isOn: boolean) => {
+  await $.store.set('bypassAll', isOn)
+  await $.state.set({ plugin: 'switchboard', key: 'bypassAll' } as const, isOn)
+}
+const accessOf = async ($: EngineInterface, engine: Engine): Promise<Access> =>
+  (await isBypassAll($)) ? 'full' : (await read($, settings)).access[engine]
 
 // Where this chat goes, or null for Claude. A chat opened with an opener line is
 // found again from its history, should the stored value be gone.
@@ -162,19 +176,26 @@ const send = async ($: EngineInterface, engine: Engine, prompt: string, options:
     await meterFor($, engine, reply.tokens)
   }
 
-  return reply.isError
-    ? { isError: true, text: `**${LABEL[engine]} problem:** ${reply.text || stderr.trim() || 'No reply came back.'}` }
-    : { isError: false, text: reply.text }
+  // Without Full access a tool may silently refuse a command, such as git push.
+  const refused = options.access !== 'full' && ((reply.isError && !reply.text && !stderr.trim()) || REFUSED.test(`${reply.text}\n${stderr}`))
+  await $.state.set({ plugin: 'switchboard', key: 'blocked' } as const, refused)
+  const advice = `Access is "${options.access === 'read' ? 'Read only' : 'Edit only (no commands)'}", which may have stopped it. Set Access to Full access in the bar, then send again.`
+
+  if (reply.isError) {
+    return { isError: true, text: `**${LABEL[engine]} problem:** ${reply.text || stderr.trim() || (refused ? `Nothing came back. ${advice}` : 'No reply came back.')}` }
+  }
+
+  return { isError: false, text: refused ? `${reply.text}\n\n> ${advice}` : reply.text }
 }
 
 // The conversation turn: carries over what the tool has not seen, and serves connector calls.
 const converse = async ($: EngineInterface, engine: Engine, prompt: string, effort?: string) => {
-  const { access, connectors } = await read($, settings)
+  const { connectors } = await read($, settings)
   const summary = (await read($, summaries))[engine]
   const isNew = !(await read($, ids))[engine] || (await read($, last)) !== engine
   const earlier = summary ? `Summary of our earlier conversation:\n${summary}\n\n` : isNew ? await digest($, prompt) : ''
   const extra = connectors ? await instructions($) : []
-  const options = { access: access[engine], extra, ...(effort ? { effort } : {}) }
+  const options = { access: await accessOf($, engine), extra, ...(effort ? { effort } : {}) }
   // An existing conversation has had its briefing, so it hears of connectors here.
   const hint = extra.length && (await read($, ids))[engine] ? `\n\n(${extra.join(' ')})` : ''
 
@@ -236,6 +257,24 @@ const refreshAll = async ($: EngineInterface, force: boolean) => {
   await refreshLimits($, force)
 }
 
+// Picking Full access asks first; any lower level is applied at once and ends a bypass of every chat.
+const chooseAccess = async ($: EngineInterface, target: Target, access: Access) => {
+  if (access === 'full') return $.state.set({ plugin: 'switchboard', key: 'confirmFull' } as const, 'chat')
+  if (await isBypassAll($)) await setBypassAll($, false)
+  await $.state.set({ plugin: 'switchboard', key: 'blocked' } as const, false)
+  await saveAccess($, target, access)
+}
+
+const answerConfirm = async ($: EngineInterface, target: Target, isAllowed: boolean) => {
+  const asked = await read($, confirmFull)
+  await $.state.set({ plugin: 'switchboard', key: 'confirmFull' } as const, null)
+  if (!isAllowed || !asked) return
+  if (asked === 'all') await setBypassAll($, true)
+  else await saveAccess($, target, 'full')
+  await $.state.set({ plugin: 'switchboard', key: 'blocked' } as const, false)
+  $.ui.toast('Full access is on. Send your message again.')
+}
+
 // What was found on this computer, for when something does not show.
 const doctor = async ($: EngineInterface) => {
   const found = await read($, tools)
@@ -261,7 +300,7 @@ const others = async ($: EngineInterface, engine: Engine) => {
 
 // The whole reply to one message, handed over piece by piece as each step ends.
 async function* answer($: EngineInterface, target: Engine | 'auto', prompt: string) {
-  const { team, compactAt, access } = await read($, settings)
+  const { team, compactAt } = await read($, settings)
   try {
     if (team === 'council') {
       await setBusy($, 'Asking every tool…')
@@ -306,7 +345,7 @@ async function* answer($: EngineInterface, target: Engine | 'auto', prompt: stri
     await setBusy($, `${LABEL[second]} is reviewing…`)
     const review = await send($, second, `Another assistant was asked:\n${prompt}\n\nIt answered:\n${first.text}\n\nCheck that answer and, if files changed, the changes (git diff). Report real problems only. If there are none, reply with exactly LGTM.`, { access: 'read', fresh: true })
     yield `\n\n### Review by ${LABEL[second]}\n${review.text}`
-    if (review.isError || /^\W*LGTM\W*$/i.test(review.text) || access[engine] === 'read') return
+    if (review.isError || /^\W*LGTM\W*$/i.test(review.text) || (await accessOf($, engine)) === 'read') return
 
     await setBusy($, `${LABEL[engine]} is fixing what the review found…`)
     const fixed = await converse($, engine, `A reviewer reported:\n${review.text}\n\nFix what is valid. Say what you rejected and why.`, effort)
@@ -325,7 +364,7 @@ export const register: Register = on => {
     await $.command.register({
       name: 'switch',
       description: 'Send this chat to Codex, Grok Build, Antigravity or Auto instead of Claude',
-      argumentHint: '[auto | codex | grok | antigravity | claude | read | edit | solo | review | team | council | new | compact | doctor | model <id> | effort <level>]',
+      argumentHint: '[auto | codex | grok | antigravity | claude | read | edit | full | bypass [off] | solo | review | team | council | new | compact | doctor | model <id> | effort <level>]',
     })
     await $.command.register({
       name: 'reserve',
@@ -347,7 +386,8 @@ export const register: Register = on => {
     const picked = toTarget(word)
     if (picked) await saveBound($, picked)
     const now = await linked($)
-    if (now && (word === 'read' || word === 'edit')) await saveAccess($, now, word)
+    if (now && (word === 'read' || word === 'edit' || word === 'full')) await saveAccess($, now, word)
+    if (word === 'bypass') await setBypassAll($, value !== 'off')
     if (word === 'solo' || word === 'review' || word === 'team' || word === 'council') await saveSettings($, { team: word })
 
     let note = ''
@@ -360,13 +400,14 @@ export const register: Register = on => {
     if (now && now !== 'auto' && (word === 'model' || word === 'effort')) {
       await savePick($, now, { [word]: value && value !== 'default' ? value : null })
     }
-    const { access, team } = await read($, settings)
+    const { team } = await read($, settings)
+    const level = now && now !== 'auto' ? await accessOf($, now) : 'read'
 
     return {
       text: note || (now === 'auto'
         ? `Auto picks a tool for each message. Ultra: ${team}. /switch claude returns to Claude.`
         : now
-          ? `This chat goes to ${LABEL[now]}: access ${access[now]}, ultra ${team}. /switch claude returns to Claude.`
+          ? `This chat goes to ${LABEL[now]}: access ${level}${(await isBypassAll($)) ? ' (full access in every chat)' : ''}, ultra ${team}. /switch claude returns to Claude.`
           : 'This chat goes to Claude.'),
       isTextDisplayOnly: true,
     }
@@ -493,6 +534,8 @@ export const register: Register = on => {
       open: await read($, open),
       busy: await read($, busy),
       confirmFull: await read($, confirmFull),
+      blocked: await read($, blocked),
+      bypassAll: await isBypassAll($),
     }
 
     // Other mods draw here too, so theirs stay above the bar.
@@ -501,15 +544,14 @@ export const register: Register = on => {
     const ours = await bar($, e, view, {
       choose: value => void saveBound($, value),
       pick: (engine, change) => void savePick($, engine, change),
-      access: value => {
-        const asking = value === 'full'
-        void $.state.set({ plugin: 'switchboard', key: 'confirmFull' } as const, asking)
-        if (!asking) void saveAccess($, target, value)
-      },
-      allowFull: isAllowed => {
-        void $.state.set({ plugin: 'switchboard', key: 'confirmFull' } as const, false)
-        if (isAllowed) void saveAccess($, target, 'full')
-      },
+      access: value => void chooseAccess($, target, value),
+      cycle: () => void read($, settings).then(now => chooseAccess($, target, NEXT_LEVEL[target === 'auto' || target === 'off' ? now.access.codex : now.access[target]])),
+      allowFull: isAllowed => void answerConfirm($, target, isAllowed),
+      bypassAll: () =>
+        void isBypassAll($).then(async isOn => {
+          if (isOn) await setBypassAll($, false)
+          else await $.state.set({ plugin: 'switchboard', key: 'confirmFull' } as const, 'all')
+        }),
       team: (team: Team) => void saveSettings($, { team }),
       compactAt: compactAt => void saveSettings($, { compactAt }),
       connectors: () => void read($, settings).then(was => saveSettings($, { connectors: !was.connectors })),
