@@ -3,9 +3,17 @@ import type { Engine } from '../types'
 const BLUE = '#4C8DFF'
 const AMBER = '#F5A524'
 const RED = '#F0506E'
+export const GREEN = '#30A46C'
 const TRACK = '#8a8f9840'
 
 export const toneColor = (percent: number) => (percent >= 92 ? RED : percent >= 75 ? AMBER : BLUE)
+
+// A thin bar in characters, for places that draw no pictures.
+export const meterLine = (percent: number, columns: number) => {
+  const part = Math.min(100, Math.max(0, percent)) / 100
+  const filled = part ? Math.max(1, Math.round(part * columns)) : 0
+  return { filled: '━'.repeat(filled), rest: '━'.repeat(columns - filled) }
+}
 
 // A hollow ring that fills clockwise from the top.
 export const ring = (percent: number | null, size = 30): string => {

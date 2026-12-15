@@ -187,18 +187,48 @@ test('a tool that is not installed says so instead of failing', async ($, on) =>
   expect(seen).toEqual([])
 })
 
-test('the detail panels open and close from their toggles', async ($, on) => {
-  stand(on, [])
+const beside = ($: Parameters<TestBody>[0]) =>
+  $.ui.mount({ plugin: 'switchboard', component: 'BesidePrompt', surface: 'desktop', props: { maxColumns: 10, floatRows: 40, floatColumns: 120, isWorking: false, view: {} } as never })
 
+test('each panel button opens its pop-up above the bar, and closes it again', async ($, on) => {
+  stand(on, [])
   const ui = await mount($)
-  expect((await ui.find({ type: 'Box', key: 'details' })) === undefined).toBe(true)
-  await ui.press({ key: 'panel-limits' })
-  expect((await ui.find({ type: 'Box', key: 'd-limits' })) !== undefined).toBe(true)
-  await ui.press({ key: 'panel-tools' })
-  expect((await ui.find({ type: 'Box', key: 'd-limits' })) === undefined).toBe(true)
-  expect((await ui.find({ type: 'Box', key: 'd-tools' })) !== undefined).toBe(true)
-  await ui.press({ key: 'panel-tools' })
-  expect((await ui.find({ type: 'Box', key: 'details' })) === undefined).toBe(true)
+  for (const key of ['limits', 'chat', 'tools', 'options']) {
+    await ui.press({ key: `panel-${key}` })
+    const card = await beside($)
+    expect((await card.find({ type: 'Box', key: 'popup' })) !== undefined).toBe(true)
+    expect((await card.find({ type: 'Box', key: `d-${key}` })) !== undefined).toBe(true)
+    await card.unmount()
+    // The bar itself does not grow.
+    expect((await ui.find({ type: 'Box', key: 'details' })) === undefined).toBe(true)
+  }
+  await ui.press({ key: 'panel-options' })
+  const card = await beside($)
+  expect((await card.find({ type: 'Box', key: 'popup' })) === undefined).toBe(true)
+  await card.unmount()
+  await ui.unmount()
+})
+
+test('where nothing can float, the panel is drawn in the bar', async ($, on) => {
+  stand(on, [])
+  const ui = await $.ui.mount({ plugin: 'switchboard', component: 'AbovePrompt', surface: 'mobile', props: {} as never })
+  await ui.press({ key: 'panel-options' })
+  expect((await ui.find({ type: 'Button', key: 'bypass' })) !== undefined).toBe(true)
+  await ui.unmount()
+})
+
+test('switching while Claude works leaves that reply alone', async ($, on) => {
+  const seen: string[] = []
+  stand(on, seen)
+
+  expect(await turn($, 't1', 'a long task')).toBe('claude')
+  const ui = await mount($)
+  await ui.press({ key: 'to-grok' })
+  const stream = $.turn.step({ ...STEP, index: 1, turnId: 't1' })
+  let piece = await stream.next()
+  while (!piece.done) piece = await stream.next()
+  expect(piece.value.answer).toBe('claude')
+  expect(await turn($, 't2', 'next message')).toBe('hello from grok')
   await ui.unmount()
 })
 

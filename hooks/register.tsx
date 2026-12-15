@@ -3,6 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { Access, ChatSettings, Engine, Ids, Meter, Pick, Spend, Target, Team } from '../types'
 import { bar } from './bar'
+import type { BarView } from './bar'
 import { codexMeter, loadCatalog, NO_CATALOG, NO_METER } from './catalog'
 import { MAX_CALLS, instructions, request, serve } from './connectors'
 import { ENGINES, LABEL, command, liveStep, parse } from './engines'
@@ -10,6 +11,7 @@ import type { Step } from './engines'
 import { held, reserve, week } from './guard'
 import { loadIcons } from './icons'
 import { NO_LIMITS, readLimits, used } from './limits'
+import { popup } from './popup'
 import { digest, project } from './project'
 import { route } from './router'
 import { findTools, NO_TOOLS } from './tools'
@@ -426,6 +428,60 @@ async function* answer($: EngineInterface, target: Engine | 'auto', prompt: stri
   }
 }
 
+// Everything the bar and its pop-ups show. Reading it while drawing redraws them when it changes.
+async function viewOf($: EngineInterface): Promise<BarView> {
+  const stored = await read($, bound)
+  const target: Target = stored ?? 'off'
+  const current = target === 'off' || target === 'auto' ? await read($, last) : target
+  const usage = await $.session.usage()
+  const rate = usage.rateLimits
+  const week5 = rate.find(one => one.kind === 'five_hour')
+  const week7 = rate.find(one => one.kind === 'seven_day')
+  const claude = {
+    context: { tokens: usage.context.tokens ?? null, window: usage.context.window || null },
+    limits: [
+      ...(week5 ? [{ label: '5h', percent: Math.round(week5.percentUsed), ...(week5.resetsAt ? { resets: Date.parse(week5.resetsAt) } : {}) }] : []),
+      ...(week7 ? [{ label: 'week', percent: Math.round(week7.percentUsed), ...(week7.resetsAt ? { resets: Date.parse(week7.resetsAt) } : {}) }] : []),
+    ],
+  }
+  const all = await read($, catalog)
+  const models = current && target !== 'off' ? all[current] : []
+  const picked = current && target !== 'off' ? (await read($, picks))[current] : NO_PICK
+  const chosen = models.find(one => one.id === picked.model)
+  return {
+    target,
+    current: target === 'off' ? null : current,
+    pick: picked,
+    meter: current && target !== 'off' ? (await read($, meters))[current] : NO_METER,
+    models: models.map(one => one.id),
+    efforts: chosen?.efforts ?? [...new Set(models.flatMap(one => one.efforts))],
+    modelCount: { antigravity: all.antigravity.length, codex: all.codex.length, grok: all.grok.length },
+    settings: await read($, settings),
+    limits: await read($, limits),
+    tools: await read($, tools),
+    icons: await read($, icons),
+    spend: await read($, spend),
+    claude,
+    now: await $.clock.now(),
+    open: await read($, open),
+    busy: await read($, busy),
+    hidden: await read($, hidden),
+    confirmFull: await read($, confirmFull),
+    blocked: await read($, blocked),
+    bypassAll: await isBypassAll($),
+  }
+}
+
+const toggleBypass = async ($: EngineInterface) => {
+  if (await isBypassAll($)) await setBypassAll($, false)
+  else await $.state.set({ plugin: 'switchboard', key: 'confirmFull' } as const, 'all')
+}
+
+const toggleConnectors = async ($: EngineInterface) => {
+  const was = await read($, settings)
+  await saveSettings($, { connectors: !was.connectors })
+}
+
 export const register: Register = on => {
   // The text of each main-loop turn, held until its first model step.
   const typed = new Map<string, string>()
@@ -531,7 +587,8 @@ export const register: Register = on => {
     let text = ''
     let opened: Target | null = null
 
-    if (!e.agentId) {
+    // Only a turn's first step chooses who answers: switching while Claude works must not cut it off.
+    if (!e.agentId && typed.has(e.turnId)) {
       text = (typed.get(e.turnId) ?? '').trim()
       typed.delete(e.turnId)
       opened = toTarget(OPENER.exec(text)?.[1] ?? '')
@@ -579,46 +636,8 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const stored = await read($, bound)
-    const target: Target = stored ?? 'off'
-    const current = target === 'off' || target === 'auto' ? await read($, last) : target
-    const usage = await $.session.usage()
-    const rate = usage.rateLimits
-    const week5 = rate.find(one => one.kind === 'five_hour')
-    const week7 = rate.find(one => one.kind === 'seven_day')
-    const claude = {
-      context: { tokens: usage.context.tokens ?? null, window: usage.context.window || null },
-      limits: [
-        ...(week5 ? [{ label: '5h', percent: Math.round(week5.percentUsed), ...(week5.resetsAt ? { resets: Date.parse(week5.resetsAt) } : {}) }] : []),
-        ...(week7 ? [{ label: 'week', percent: Math.round(week7.percentUsed), ...(week7.resetsAt ? { resets: Date.parse(week7.resetsAt) } : {}) }] : []),
-      ],
-    }
-    const all = await read($, catalog)
-    const models = current && target !== 'off' ? all[current] : []
-    const picked = current && target !== 'off' ? (await read($, picks))[current] : NO_PICK
-    const chosen = models.find(one => one.id === picked.model)
-    const view = {
-      target,
-      current: target === 'off' ? null : current,
-      pick: picked,
-      meter: current && target !== 'off' ? (await read($, meters))[current] : NO_METER,
-      models: models.map(one => one.id),
-      efforts: chosen?.efforts ?? [...new Set(models.flatMap(one => one.efforts))],
-      modelCount: { antigravity: all.antigravity.length, codex: all.codex.length, grok: all.grok.length },
-      settings: await read($, settings),
-      limits: await read($, limits),
-      tools: await read($, tools),
-      icons: await read($, icons),
-      spend: await read($, spend),
-      claude,
-      now: await $.clock.now(),
-      open: await read($, open),
-      busy: await read($, busy),
-      hidden: await read($, hidden),
-      confirmFull: await read($, confirmFull),
-      blocked: await read($, blocked),
-      bypassAll: await isBypassAll($),
-    }
+    const view = await viewOf($)
+    const { target } = view
 
     // Other mods draw here too, so theirs stay above the bar.
     const beneath = await next(e)
@@ -629,14 +648,10 @@ export const register: Register = on => {
       access: value => void chooseAccess($, target, value),
       cycle: () => void read($, settings).then(now => chooseAccess($, target, NEXT_LEVEL[target === 'auto' || target === 'off' ? now.access.codex : now.access[target]])),
       allowFull: isAllowed => void answerConfirm($, target, isAllowed),
-      bypassAll: () =>
-        void isBypassAll($).then(async isOn => {
-          if (isOn) await setBypassAll($, false)
-          else await $.state.set({ plugin: 'switchboard', key: 'confirmFull' } as const, 'all')
-        }),
+      bypassAll: () => void toggleBypass($),
       team: (team: Team) => void saveSettings($, { team }),
       compactAt: compactAt => void saveSettings($, { compactAt }),
-      connectors: () => void read($, settings).then(was => saveSettings($, { connectors: !was.connectors })),
+      connectors: () => void toggleConnectors($),
       compact: engine => $.clock.after(0, () => void compact($, engine).then(note => $.ui.toast(note))),
       restart: engine => void restart($, engine),
       refresh: () => $.clock.after(0, () => void refreshAll($, true)),
@@ -651,7 +666,7 @@ export const register: Register = on => {
           // Opening the limits fetches them fresh.
           if (panel === 'limits' && !was.includes(panel)) $.clock.after(0, () => void refreshLimits($, true))
         }),
-    })
+    }, e.props.bodyColumns)
 
     return (
       <Box flexDirection="column">
@@ -659,5 +674,20 @@ export const register: Register = on => {
         {ours}
       </Box>
     )
+  })
+
+  // The open panel floats up over the chat, so the bar keeps its height and nothing needs scrolling.
+  on('ui.render', { component: 'BesidePrompt' }, async ($, e, next) => {
+    const panels = await read($, open)
+    if (e.surface !== 'desktop' || !panels.length || (await read($, hidden))) return next(e)
+
+    return popup($, e, await viewOf($), e.props)
+  })
+
+  on('ui.message', async ($, e, next) => {
+    if (e.element === 'sw-bypass') await toggleBypass($)
+    if (e.element === 'sw-connectors') await toggleConnectors($)
+
+    return next(e)
   })
 }

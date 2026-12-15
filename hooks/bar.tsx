@@ -4,6 +4,7 @@ import type { Access, ChatSettings, Engine, Limit, Limits, Meter, Pick, Spend, T
 import { logo, ring } from './gauge'
 import type { Mark } from './gauge'
 import { longest, shortest } from './limits'
+import { PANELS, panel } from './popup'
 import { ENGINES, LABEL } from './tools'
 
 const DEFAULT = 'default'
@@ -34,12 +35,6 @@ const TEAM = [
   { value: 'council', label: 'Ask all three' },
 ]
 const COMPACT_AT = [0, 50_000, 100_000, 200_000, 400_000]
-const PANELS = [
-  { key: 'limits', label: 'Limits' },
-  { key: 'chat', label: 'This chat' },
-  { key: 'tools', label: 'Tools' },
-  { key: 'options', label: 'Options' },
-]
 
 export type BarView = {
   target: Target
@@ -124,49 +119,12 @@ const gaugesOf = (view: BarView): Gauge[] => {
   })
 }
 
-// "in 2d 4h", "in 3h 10m", "now".
-const until = (when: number | undefined, now: number): string => {
-  if (!when) return ''
-  const minutes = Math.round((when - now) / 60_000)
-  if (minutes <= 0) return ' · resets now'
-  const days = Math.floor(minutes / 1440)
-  const hours = Math.floor((minutes % 1440) / 60)
-  return ` · resets in ${days ? `${days}d ${hours}h` : hours ? `${hours}h ${minutes % 60}m` : `${minutes}m`}`
-}
-
-const rowsText = (rows: Limit[], now: number) =>
-  rows.length ? rows.map(row => `${row.label} ${row.percent}%${until(row.resets, now)}`).join('   ') : 'not read yet'
-
-// What this chat has used of each tool, with how far that moved the tool's own limit.
-const chatLines = (view: BarView): string[] => {
-  const lines = [
-    view.claude.context.tokens
-      ? `Claude: ${kilo(view.claude.context.tokens)} tokens in context`
-      : 'Claude: nothing yet',
-  ]
-  for (const engine of ENGINES) {
-    const one = view.spend[engine]
-    if (!one.turns) continue
-    const now = longest(view.limits, engine)
-    const base = one.base?.find(row => row.label === now?.label)
-    const moved = now && base ? ` · ${now.label} +${Math.max(0, now.percent - base.percent)}%` : ''
-    lines.push(`${LABEL[engine]}: ${one.turns} ${one.turns === 1 ? 'message' : 'messages'} · ${kilo(one.tokens)} tokens${moved}`)
-  }
-
-  return lines
-}
-
-const toneOf = (rows: Limit[]) => {
-  const most = Math.max(0, ...rows.filter(one => !one.label.startsWith('Claude')).map(one => one.percent))
-  return most >= 92 ? 'error' : most >= 75 ? 'warning' : undefined
-}
-
-export async function bar($: EngineInterface, e: RenderInput, view: BarView, act: BarActions): Promise<RenderElement> {
+export async function bar($: EngineInterface, e: RenderInput, view: BarView, act: BarActions, columns = 60): Promise<RenderElement> {
   const table = $.ui.resolve(e)
   const { Box, Text, Button, Select } = table
   // The terminal draws no pictures, so it gets the same bar as plain text.
   const Svg = 'Svg' in table ? table.Svg : null
-  const { target, current, pick, models, settings, limits, tools, icons, busy, open, now } = view
+  const { target, current, pick, models, settings, tools, icons, busy, open } = view
   const engine = target === 'off' || target === 'auto' ? null : target
   const options = (values: string[]) => [DEFAULT, ...values].map(value => ({ value, label: value }))
   const orNull = (value: string) => (value === DEFAULT ? null : value)
@@ -191,11 +149,6 @@ export async function bar($: EngineInterface, e: RenderInput, view: BarView, act
       </Box>
     )
   }
-
-  const everyone: { name: string; rows: Limit[] }[] = [
-    { name: 'Claude', rows: view.claude.limits },
-    ...ENGINES.map(one => ({ name: LABEL[one], rows: limits[one] })),
-  ]
 
   return (
     <Box flexDirection="column" gap="xs" paddingX="md" paddingY="xs" width="100%" borderStyle="round" borderDimColor>
@@ -243,9 +196,6 @@ export async function bar($: EngineInterface, e: RenderInput, view: BarView, act
 
         <Box key="chips" flexDirection="row" alignItems="center" gap="xs">
           {busy ? <Text color="warning">● {busy}</Text> : null}
-          {PANELS.map(panel => (
-            <Button key={`panel-${panel.key}`} plain label={`${isOpen(panel.key) ? '▾' : '▸'} ${panel.label}`} dimColor={!isOpen(panel.key)} onPress={() => act.toggle(panel.key)} />
-          ))}
           <Button key="refresh" plain label="↻" onPress={() => act.refresh()} />
           <Button key="hide" plain label="⌄" onPress={() => act.hide(true)} />
         </Box>
@@ -310,47 +260,21 @@ export async function bar($: EngineInterface, e: RenderInput, view: BarView, act
         </Text>
       ) : null}
 
-      {open.length ? (
-        <Box key="details" flexDirection="row" justifyContent="space-between" alignItems="flex-start" gap="xl" flexWrap="wrap" width="100%">
-          {isOpen('limits') ? (
-            <Box key="d-limits" flexDirection="column" gap="xs">
-              <Text size="caption" weight="semibold" dimColor>LIMITS</Text>
-              {everyone.map(one => {
-                const color = toneOf(one.rows)
-                return (
-                  <Text key={one.name} size="caption" tabular {...(color ? { color } : {})}>
-                    {one.name}: {rowsText(one.rows, now)}
-                  </Text>
-                )
-              })}
-            </Box>
-          ) : null}
-          {isOpen('chat') ? (
-            <Box key="d-chat" flexDirection="column" gap="xs">
-              <Text size="caption" weight="semibold" dimColor>THIS CHAT</Text>
-              {chatLines(view).map(line => <Text key={line} size="caption">{line}</Text>)}
-            </Box>
-          ) : null}
-          {isOpen('tools') ? (
-            <Box key="d-tools" flexDirection="column" gap="xs">
-              <Text size="caption" weight="semibold" dimColor>TOOLS</Text>
-              {ENGINES.map(one => (
-                <Text key={one} size="caption" {...(tools[one] ? {} : { color: 'warning' })}>
-                  {LABEL[one]}: {tools[one] ? `installed · ${view.modelCount[one]} models` : 'not installed'}
-                </Text>
-              ))}
-              <Text size="caption" dimColor>Logos: {Object.keys(icons).join(', ') || 'none found'}</Text>
-            </Box>
-          ) : null}
-          {isOpen('options') ? (
-            <Box key="d-options" flexDirection="column" gap="xs" alignItems="flex-start">
-              <Text size="caption" weight="semibold" dimColor>OPTIONS</Text>
-              <Text size="caption" dimColor>🔒 Read only: answers, changes nothing. ✎ Edit only: edits files, runs no commands. ⚡ Full access: commands and git push.</Text>
-              <Button key="bypass" plain label={`${view.bypassAll ? '☑' : '☐'} Full access in every chat (bypass all permissions)`} onPress={() => act.bypassAll()} />
-              <Button key="connectors" plain label={`${settings.connectors ? '☑' : '☐'} Let the tool use my Claude connectors (asks every time)`} onPress={() => act.connectors()} />
-            </Box>
-          ) : null}
-        </Box>
+      <Box key="panels" flexDirection="row" gap="sm" width="100%">
+        {PANELS.map(one => (
+          <Box key={`tab-${one.key}`} flexDirection="column" alignItems="stretch" width="25%" flexGrow={1} flexShrink={1}>
+            <Button
+              key={`panel-${one.key}`}
+              variant={isOpen(one.key) ? 'primary' : 'secondary'}
+              label={`${one.label} ${isOpen(one.key) ? '⌄' : '⌃'}`}
+              onPress={() => act.toggle(one.key)}
+            />
+          </Box>
+        ))}
+      </Box>
+      {/* Only the desktop app floats the open panel over the chat; elsewhere it is drawn here. */}
+      {open[0] && e.surface !== 'desktop' ? (
+        <Box key="details" mono width="100%">{panel($, e, view, open[0], Math.min(76, columns), act)}</Box>
       ) : null}
     </Box>
   )
