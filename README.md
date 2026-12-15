@@ -64,7 +64,7 @@ Switchboard is a Claude Code mod. When a chat is switched, it answers the turn i
 - **Privacy.** What you type, and the recent chat when you switch, is sent to the provider of the tool you pick, under that provider's terms.
 - **Claude connectors** run through Claude's own connection. Switchboard asks before each call and never calls one on its own.
 - Images and attachments are not passed to the other tools. Replies arrive whole, not streamed.
-- On Linux and Windows the logos are drawn as plain stand-ins, and the Codex limit reader needs Python (`python3`, or `python` on Windows). On Windows only `.exe` installs are found, including the Codex inside the ChatGPT app. Tested on macOS with Codex, Grok Build 2.0 and Antigravity 1.5.
+- On Linux the logos are drawn as plain stand-ins. The Codex limit reader needs Python (`python3`, or `python` on Windows). On Windows only `.exe` installs are found, including the Codex inside the ChatGPT app. Tested on macOS with Codex, Grok Build 2.0 and Antigravity 1.5.
 
 ## Develop
 

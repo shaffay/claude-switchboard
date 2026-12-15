@@ -11,6 +11,10 @@ export const LABEL: Record<Engine, string> = {
   grok: 'Grok Build',
 }
 
+const WINGET: Partial<Record<Engine, string>> = {
+  antigravity: 'Google.AntigravityCLI_Microsoft.Winget.Source_8wekyb3d8bbwe\\agy.exe',
+  grok: 'xAI.GrokBuild_Microsoft.Winget.Source_8wekyb3d8bbwe\\grok.exe',
+}
 const NAMES: Record<Engine, string[]> = {
   antigravity: ['agy', 'antigravity'],
   codex: ['codex'],
@@ -59,6 +63,12 @@ async function lookupWindows($: EngineInterface, engine: Engine, home: string): 
   const folders = [`${home}\\.local\\bin`, `${home}\\.grok\\bin`, `${home}\\.cargo\\bin`, `${home}\\.bun\\bin`, `${home}\\AppData\\Local\\Microsoft\\WinGet\\Links`]
   for (const dir of folders) {
     for (const name of NAMES[engine]) if (await $.fs.exists(`${dir}\\${name}.exe`)) return `${dir}\\${name}.exe`
+  }
+  // winget keeps a portable tool in its own folder, which an app started earlier does not have on its PATH.
+  const winget = WINGET[engine]
+  if (winget) {
+    const path = `${home}\\AppData\\Local\\Microsoft\\WinGet\\Packages\\${winget}`
+    if (await $.fs.exists(path)) return path
   }
   for (const name of NAMES[engine]) {
     const found = await firstLine($, ['where.exe', `${name}.exe`])

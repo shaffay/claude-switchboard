@@ -1,6 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 
-import { homeOf } from './tools'
+import { homeOf, isWindows } from './tools'
 
 // Each tool's real icon is read from its own app on this computer; nothing is bundled.
 const APPS: Record<string, string[]> = {
@@ -35,10 +35,36 @@ async function iconOf($: EngineInterface, name: string, folders: string[], scrat
   return null
 }
 
+export const windowsIcons = (text: string): Record<string, string> => {
+  try {
+    const found = JSON.parse(text) as Record<string, unknown> | null
+    return Object.fromEntries(Object.keys(APPS).flatMap(name => {
+      const png = found?.[name]
+      return typeof png === 'string' && /^[A-Za-z0-9+/=]+$/.test(png) ? [[name, png]] : []
+    }))
+  } catch {
+    return {}
+  }
+}
+
+async function readWindows($: EngineInterface): Promise<Record<string, string>> {
+  const script = `${$.plugin.root}/scripts/windows_icons.ps1`
+  try {
+    return windowsIcons((await $.process.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script], { timeoutMs: 45_000 })).stdout)
+  } catch {
+    return {}
+  }
+}
+
 export async function loadIcons($: EngineInterface): Promise<Record<string, string>> {
   const stored = (await $.store.get('icons')) as { at: number; png: Record<string, string> } | undefined
   const now = await $.clock.now()
   if (stored && now - stored.at < 7 * DAY_MS) return stored.png
+  if (await isWindows($)) {
+    const png = await readWindows($)
+    if (Object.keys(png).length) await $.store.set('icons', { at: now, png })
+    return png
+  }
   if (!(await $.fs.exists(SIPS))) return {}
 
   const home = await homeOf($)
