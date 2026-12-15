@@ -1,13 +1,13 @@
 import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
 
 import type { Access, Team } from '../types'
-import { cube, HUES, lineIcon, logo, ring, SPARKLE, tile, toggle } from './gauge'
+import { cube, HUES, lineIcon, logo, ring, SPARKLE, tile } from './gauge'
 import type { IconName } from './gauge'
-import { FRAMES, group, iconButton, INK, lit, LIT, padded, pill, rule, tag } from './glass'
+import { frame, FRAMES, group, iconButton, INK, lit, LIT, padded, pill, rule, tag } from './glass'
 import type { Table } from './glass'
 import { PANELS, panel } from './popup'
 import { LABEL } from './tools'
-import { ACCESS, accessOf, claudeName, COMPACT_AT, DEFAULT, FULL, gaugesOf, kilo, SHORT, subtitleOf, TABS, TEAM, titleOf } from './view'
+import { ACCESS, accessOf, capital, COMPACT_AT, DEFAULT, FULL, gaugesOf, kilo, modelsOf, SHORT, subtitleOf, TABS, TEAM, titleOf } from './view'
 import type { BarActions, BarView, Gauge } from './view'
 
 const RING_FRAMES = ['cyan', 'violet', 'pink'] as const satisfies readonly (keyof typeof FRAMES)[]
@@ -16,8 +16,6 @@ const COLUMN = 8
 const EDGES = 44
 // Each picker's share of its row.
 const SHARES = { model: 0.23, effort: 0.17, access: 0.22, team: 0.18, compactAt: 0.2 }
-
-const capital = (word: string) => (word ? word[0]!.toUpperCase() + word.slice(1) : word)
 
 function heading(table: Table, view: BarView, act: BarActions): RenderElement {
   const { Box, Text, Svg } = table
@@ -132,16 +130,16 @@ type Picker = { key: keyof typeof SHARES; name: string; icon: IconName; value: s
 
 function pickers(table: Table, view: BarView, act: BarActions, columns: number): RenderElement | null {
   const { Box, Text, Svg, Select } = table
-  const { target, pick, models, settings, isLook } = view
+  const { target, pick, settings, isLook } = view
   if (target === 'off') return null
   const engine = target === 'auto' ? null : target
   const orNull = (value: string) => (value === DEFAULT ? null : value)
-  const named = (values: string[]) => [{ value: DEFAULT, label: 'Default' }, ...values.map(value => ({ value, label: value }))]
+  const efforts = [{ value: DEFAULT, label: 'Default' }, ...view.efforts.map(value => ({ value, label: capital(value) }))]
   const rows: Picker[] = [
     ...(engine
       ? [
-          { key: 'model' as const, name: 'Model', icon: 'chip' as const, value: pick.model ?? DEFAULT, options: named(models), onSelect: (value: string) => act.pick(engine, { model: orNull(value), effort: null }) },
-          { key: 'effort' as const, name: 'Effort', icon: 'gauge' as const, value: pick.effort ?? DEFAULT, options: named(view.efforts).map(one => ({ ...one, label: capital(one.label) })), onSelect: (value: string) => act.pick(engine, { effort: orNull(value) }) },
+          { key: 'model' as const, name: 'Model', icon: 'chip' as const, value: pick.model ?? DEFAULT, options: modelsOf(view), onSelect: (value: string) => act.pick(engine, { model: orNull(value), effort: null }) },
+          { key: 'effort' as const, name: 'Effort', icon: 'gauge' as const, value: pick.effort ?? DEFAULT, options: efforts, onSelect: (value: string) => act.pick(engine, { effort: orNull(value) }) },
         ]
       : []),
     { key: 'access', name: 'Access', icon: 'bolt', value: accessOf(view), options: ACCESS, onSelect: value => act.access(value as Access) },
@@ -157,14 +155,14 @@ function pickers(table: Table, view: BarView, act: BarActions, columns: number):
         <Svg source={lineIcon(row.icon, 14, isLook ? (row.key === 'access' ? '#ffce3a' : '#cfd6ff') : undefined)} alt="" width={14} height={14} />
         <Text size="caption" weight="medium">{row.name}</Text>
       </Box>
-      <Box minWidth={0} flexShrink={1} borderStyle="round" paddingX={0} paddingY={0} {...(isLook ? { borderColor: '#39457a', backgroundColor: '#141b3acc' } : { borderDimColor: true })}>
+      {frame(table, isLook, 'frame', (
         <Select
           key={row.key}
           value={row.value}
           options={row.options.map(one => ({ ...one, label: padded(one.label, (room * SHARES[row.key]) / whole) }))}
           onSelect={row.onSelect}
         />
-      </Box>
+      ))}
     </Box>
   )))
 }
@@ -189,36 +187,6 @@ function actions(table: Table, view: BarView, act: BarActions, columns: number):
       {rule(table, isLook, 'split')}
       <Text size="caption" dimColor>Quick Actions</Text>
       {PANELS.map(one => pill(table, isLook, { key: `panel-${one.key}`, label: one.label, icon: one.key, tone: view.open.includes(one.key) ? 'on' : 'plain', onPress: () => act.toggle(one.key) }))}
-    </Box>
-  )
-}
-
-function footer(table: Table, view: BarView, act: BarActions): RenderElement {
-  const { Box, Text, Button, Svg } = table
-  const { isLook, place, target } = view
-  const part = (key: string, icon: IconName, text: string) => (
-    <Box key={key} flexDirection="row" alignItems="center" columnGap={0.8} flexShrink={1} minWidth={0}>
-      <Box flexShrink={0}><Svg source={lineIcon(icon, 15, isLook ? '#cfd6ff' : undefined)} alt="" width={15} height={15} /></Box>
-      <Text size="caption" wrap="truncate-end">{text}</Text>
-    </Box>
-  )
-
-  return (
-    <Box key="footer" flexDirection="row" alignItems="center" justifyContent="space-between" gap="sm" width="100%">
-      <Box flexDirection="row" alignItems="center" columnGap={1.4} flexShrink={1} minWidth={0}>
-        {place.project ? part('project', 'folder', place.project) : null}
-        {place.project ? rule(table, isLook, 'one') : null}
-        {part('where', 'laptop', place.isCloud ? 'Cloud' : 'Local')}
-        {place.branch ? rule(table, isLook, 'two') : null}
-        {place.branch ? part('branch', 'branch', place.branch) : null}
-      </Box>
-      <Box flexDirection="row" alignItems="center" columnGap={1} flexShrink={0}>
-        <Text size="caption">{claudeName(view.claudeModel)}</Text>
-        {view.claudeEffort ? tag(table, isLook, 'effort', capital(view.claudeEffort), 'plan') : null}
-        <Button key="power" plain label={target === 'off' ? 'Send this chat to another tool' : 'Return this chat to Claude'} onPress={() => act.power()}>
-          <Svg source={toggle(target !== 'off')} alt={target === 'off' ? 'Claude answers' : `${titleOf(view)} answers`} width={34} height={18} />
-        </Button>
-      </Box>
     </Box>
   )
 }
@@ -252,7 +220,7 @@ function notice(table: Table, view: BarView, act: BarActions): RenderElement | n
   return null
 }
 
-// The whole panel: title, rings, who answers, the pickers, actions, and where the chat works.
+// The whole panel: title, rings, who answers, the pickers and the actions.
 export function center($: EngineInterface, e: RenderInput, view: BarView, act: BarActions, columns: number): RenderElement {
   const table = $.ui.resolve(e) as Table
   const { Box } = table
@@ -272,8 +240,6 @@ export function center($: EngineInterface, e: RenderInput, view: BarView, act: B
       {/* The question takes the place of the pickers, so the panel does not grow. */}
       {view.confirmFull ? null : pickers(table, view, act, columns)}
       {actions(table, view, act, columns)}
-      <Box key="line" width="100%" height={0.05} backgroundColor={isLook ? '#262f5a' : 'promptBorder'} />
-      {footer(table, view, act)}
       {/* Only the desktop app floats the open panel over the chat; elsewhere it is drawn here. */}
       {open[0] && e.surface !== 'desktop' ? (
         <Box key="details" mono width="100%">{panel($, e, view, open[0], Math.min(76, columns), act)}</Box>

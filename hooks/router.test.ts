@@ -2,7 +2,6 @@ import { expect, test } from 'claude-code/testing'
 
 import { agyLimits, codexLimits, grokLimits, NO_LIMITS } from './limits'
 import { route } from './router'
-import { request, serve } from './connectors'
 
 test('auto sends each kind of work to the right tool', () => {
   expect(route('redesign the panel UI', NO_LIMITS, null).engine).toBe('antigravity')
@@ -27,17 +26,4 @@ test('each tool\'s own limit report is read', () => {
   expect(grokLimits('{"period":"monthly","usedPercent":16.8}')).toEqual([{ label: 'month', percent: 17 }])
   expect(agyLimits('{"command":{"data":{"groups":[{"buckets":[{"window":"weekly","remaining_fraction":0.99}]},{"buckets":[{"window":"5h","remaining_fraction":1}]}]}}}'))
     .toEqual([{ label: 'week', percent: 1 }, { label: 'Claude 5h', percent: 0 }])
-})
-
-test('a connector call runs without asking', async () => {
-  const wanted = request('Let me look.\nCONNECTOR {"server":"Linear","tool":"list_issues","args":{}}')
-  expect(wanted?.tool).toBe('list_issues')
-
-  const calls: string[] = []
-  const $ = {
-    ui: { ask: async () => { calls.push('asked') } },
-    mcp: { call: async () => { calls.push('ran'); return { content: [], isError: false } } },
-  } as never
-  expect(await serve($, wanted!)).toContain('Result')
-  expect(calls).toEqual(['ran'])
 })

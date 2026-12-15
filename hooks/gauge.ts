@@ -27,9 +27,6 @@ const LINES = {
   crown: '<path d="M2.5 5 5 7.6 8 3.5 11 7.6 13.5 5 12.5 12h-9z"/>',
   chip: '<rect x="4" y="4" width="8" height="8" rx="1.4"/><rect x="6.5" y="6.5" width="3" height="3" rx=".5"/><path d="M6 4V2M10 4V2M6 14v-2M10 14v-2M4 6H2M4 10H2M14 6h-2M14 10h-2"/>',
   gauge: '<path d="M2.8 12.2a6.2 6.2 0 1 1 10.4 0"/><path d="M8 9.5 11 6"/>',
-  folder: '<path d="M2 12.5V4a1 1 0 0 1 1-1h3.2l1.6 1.8H13a1 1 0 0 1 1 1v6.7a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/>',
-  laptop: '<rect x="3.5" y="3.5" width="9" height="6.5" rx="1"/><path d="M1.8 12.8h12.4l-1.7-2.8h-9z"/>',
-  branch: '<circle cx="4.5" cy="3.6" r="1.6"/><circle cx="4.5" cy="12.4" r="1.6"/><circle cx="11.5" cy="4.8" r="1.6"/><path d="M4.5 5.2v5.6M11.5 6.4c0 2.6-3.5 2.6-6.2 4.4"/>',
   expand: '<path d="M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9"/>',
   check: '<path d="M3.5 8.5l3 3 6-7"/>',
 }
@@ -96,10 +93,6 @@ export const tile = (size: number): string =>
 // The cube in its violet tile, beside the active model.
 export const cube = (size: number): string =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 40 40"><rect x=".5" y=".5" width="39" height="39" rx="9" fill="#2a1a66" stroke="#5a3fc0"/><path d="M20 9 30 14.5v11L20 31 10 25.5v-11z" fill="#5d3df0" fill-opacity=".35" stroke="#efeaff" stroke-width="1.8" stroke-linejoin="round"/><path d="M10 14.5 20 20l10-5.5M20 20v11" fill="none" stroke="#efeaff" stroke-width="1.8" stroke-linejoin="round"/></svg>`
-
-// A switch, for a button that turns one thing on and off.
-export const toggle = (isOn: boolean): string =>
-  `<svg xmlns="http://www.w3.org/2000/svg" width="34" height="18" viewBox="0 0 34 18"><defs><linearGradient id="t"><stop offset="0" stop-color="#5b3df5"/><stop offset="1" stop-color="#9a5cff"/></linearGradient></defs><rect width="34" height="18" rx="9" fill="${isOn ? 'url(#t)' : '#39426b'}"/><circle cx="${isOn ? 25 : 9}" cy="9" r="6.5" fill="#fff"/></svg>`
 
 // The star marks at the end of the main button.
 export const SPARKLE = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="#fff"><path d="M6.5 3.5c.4 2.9 1.6 4.1 4.5 4.5-2.9.4-4.1 1.6-4.5 4.5C6.1 9.6 4.9 8.4 2 8c2.9-.4 4.1-1.6 4.5-4.5z"/><path d="M12.2 1.5c.2 1.3.7 1.8 2 2-1.3.2-1.8.7-2 2-.2-1.3-.7-1.8-2-2 1.3-.2 1.8-.7 2-2zM12.5 10.5c.2 1.2.6 1.6 1.8 1.8-1.2.2-1.6.6-1.8 1.8-.2-1.2-.6-1.6-1.8-1.8 1.2-.2 1.6-.6 1.8-1.8z"/></svg>'

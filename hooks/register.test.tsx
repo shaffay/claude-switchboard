@@ -1,6 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
+import { isLookOnly, search } from './helper'
 import { planOf } from './limits'
 import { claudeName } from './view'
 
@@ -9,6 +10,13 @@ let lastArgv: readonly string[] = []
 let pieces: string[] | null = null
 let storeValues: Record<string, unknown> = {}
 let onWindows = false
+let files = new Map<string, string>()
+let added: string[][] = []
+const LISTED = [
+  { name: 'mcp__Linear__list_issues', description: 'Lists issues in Linear', mcp: true },
+  { name: 'mcp__Linear__create_issue', description: 'Creates an issue in Linear', mcp: true },
+  { name: 'Bash', description: 'Runs a command', mcp: false },
+]
 const TOOLS = { paths: { codex: '/home/test/.local/bin/codex', grok: '/home/test/.local/bin/grok', antigravity: null } }
 
 const stand = (on: Parameters<TestBody>[1], seen: string[], history: string[] = [], weekUsed = 10, tools: unknown = TOOLS, found = true, reply?: string) => {
@@ -24,6 +32,19 @@ const stand = (on: Parameters<TestBody>[1], seen: string[], history: string[] = 
   on('fs.exists', (_, e) => ({ value: onWindows ? e.path.endsWith('\\.local\\bin\\grok.exe') : found }))
   on('fs.ancestors', () => ({ value: [] }))
   on('session.cwd', () => ({ value: '/work' }))
+  files = new Map()
+  added = []
+  on('fs.read', (_, e) => {
+    const text = e.path.endsWith('scripts/claude_mcp.py') ? '# helper' : files.get(e.path)
+    if (text === undefined) throw new Error('missing')
+    return { value: text } as never
+  })
+  on('fs.write', (_, e) => { files.set(e.path, e.text); return { value: undefined } as never })
+  on('fs.remove', (_, e) => { files.delete(e.path); return { value: undefined } as never })
+  on('fs.rename', (_, e) => { files.set(e.to, files.get(e.from) ?? ''); files.delete(e.from); return { value: undefined } as never })
+  on('fs.list', (_, e) => ({ value: [...files.keys()].filter(path => path.startsWith(`${e.path}/`)).map(path => ({ name: path.slice(e.path.length + 1), kind: 'file' })) }) as never)
+  on('process.run', (_, e) => { added.push([...e.argv]); return { value: { exitCode: e.argv.includes('add') ? 0 : 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } } as never })
+  on('tool.list', () => ({ value: LISTED }) as never)
   on('session.model', () => ({ value: 'claude-opus-5-5' }))
   on('session.repo', () => ({ value: null }))
   on('session.messages', () => ({
@@ -143,7 +164,7 @@ test('a request that was blocked by the Access level says what to change', async
 
   const reply = await turn($, 't1', 'git push this')
   expect(reply).toContain('Full access')
-  expect(lastArgv.join(' ')).toContain('plan')
+  expect(lastArgv.join(' ')).toContain('--deny Bash')
 })
 
 test('full access in every chat lets a tool run commands without asking', async ($, on) => {
@@ -174,7 +195,7 @@ test('build and review uses a second tool to check the first', async ($, on) => 
   stand(on, seen)
   held(on, {
     bound: 'grok',
-    settings: { access: { antigravity: 'read', codex: 'read', grok: 'read' }, team: 'review', compactAt: 0, autoConnectors: false },
+    settings: { access: { antigravity: 'read', codex: 'read', grok: 'read' }, team: 'review', compactAt: 0 },
   })
 
   const reply = await turn($, 't1', 'say hello')
@@ -278,12 +299,13 @@ test('the panel folds to a slim bar, then to a thin row, and comes back', async 
   await ui.unmount()
 })
 
-test('the slim bar keeps the permission button and lists who can answer', async ($, on) => {
+test('the slim bar picks the model and lists who can answer', async ($, on) => {
   stand(on, [])
   held(on, { bound: 'codex', size: 'slim', isLook: true })
 
   const ui = await mount($)
-  expect((await ui.find({ type: 'Button', key: 'cycle' })) !== undefined).toBe(true)
+  expect((await ui.find({ type: 'Select', key: 'model' })) !== undefined).toBe(true)
+  expect((await ui.find({ type: 'Button', key: 'cycle' })) === undefined).toBe(true)
   await ui.press({ key: 'panel-models' })
   const card = await beside($)
   for (const key of ['go-codex', 'go-off', 'go-auto', 'go-grok', 'go-antigravity']) {
@@ -302,18 +324,6 @@ test('the slim bar opens up to ask before Full access', async ($, on) => {
   await ui.unmount()
 })
 
-test('the switch at the foot hands the chat to a tool and back to Claude', async ($, on) => {
-  stand(on, [])
-
-  const ui = await mount($)
-  expect((await ui.find({ type: 'Select', key: 'team' })) === undefined).toBe(true)
-  await ui.press({ key: 'power' })
-  expect((await ui.find({ type: 'Select', key: 'team' })) !== undefined).toBe(true)
-  await ui.press({ key: 'power' })
-  expect((await ui.find({ type: 'Select', key: 'team' })) === undefined).toBe(true)
-  await ui.unmount()
-})
-
 test('the rings show real figures: tokens for the context, time left for a limit', () => {
   expect(claudeName('claude-opus-5-5')).toBe('Opus 5.5')
   expect(claudeName('claude-sonnet-5-5[1m]')).toBe('Sonnet 5.5')
@@ -328,7 +338,6 @@ test('on Windows a tool is found as an .exe and run by its full path', async ($,
   const seen: string[] = []
   onWindows = true
   stand(on, seen, [], 10, {})
-  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
   try {
     await turn($, 't1', 'SWITCH:grok')
     expect(await turn($, 't2', 'say hello')).toBe('hello from grok')
@@ -336,30 +345,6 @@ test('on Windows a tool is found as an .exe and run by its full path', async ($,
   } finally {
     onWindows = false
   }
-})
-
-test('a connector is used only in a chat where the switch is on', async ($, on) => {
-  const seen: string[] = []
-  const calls: string[] = []
-  stand(on, seen, [], 10, TOOLS, true, '{"text":"CONNECTOR {\\"server\\":\\"Linear\\",\\"tool\\":\\"list_issues\\"}","sessionId":"s1","usage":{}}')
-  on('mcp.call', () => { calls.push('ran'); return { value: { content: [], isError: false } } as never })
-  held(on, { bound: 'grok' })
-
-  await turn($, 't1', 'list my issues')
-  expect(calls).toEqual([])
-})
-
-test('a connector runs, unasked, once the switch is on', async ($, on) => {
-  const seen: string[] = []
-  const calls: string[] = []
-  stand(on, seen, [], 10, TOOLS, true, '{"text":"CONNECTOR {\\"server\\":\\"Linear\\",\\"tool\\":\\"list_issues\\"}","sessionId":"s1","usage":{}}')
-  on('tool.list', () => ({ value: [{ name: 'mcp__Linear__list_issues', description: 'Lists issues' }] }) as never)
-  on('mcp.call', () => { calls.push('ran'); return { value: { content: [], isError: false } } as never })
-  held(on, { bound: 'grok', settings: { access: { antigravity: 'read', codex: 'read', grok: 'read' }, team: 'review', compactAt: 0, autoConnectors: true } })
-
-  await turn($, 't1', 'list my issues')
-  expect(calls.length).toBeGreaterThan(0)
-  expect(calls.length).toBeLessThanOrEqual(8)
 })
 
 test('the opener line can also choose the model and effort', async ($, on) => {
@@ -428,4 +413,76 @@ test('the look lights the chat only for its own scene', async ($, on) => {
   const ours = await $.ui.mount({ plugin: 'switchboard', component: 'Backdrop', surface: 'desktop', props: { scene: 'switchboard-cockpit' } as never })
   expect((await ours.find({ type: 'Svg' })) !== undefined).toBe(true)
   await ours.unmount()
+})
+
+test('a tool is started with the connectors, skills and notes of the Claude app', async ($, on) => {
+  stand(on, [])
+  await turn($, 't1', 'SWITCH:codex')
+  await turn($, 't2', 'list my issues')
+  const line = lastArgv.join(' ')
+  expect(line).toContain('mcp_servers.claude_app.command')
+  expect(line).toContain('find_tools')
+  // Codex takes the helper for one run; nothing is added to its settings.
+  expect(added.some(argv => argv.includes('add'))).toBe(false)
+})
+
+test('Grok is told of the helper once, with its own command', async ($, on) => {
+  stand(on, [])
+  await turn($, 't1', 'SWITCH:grok')
+  await turn($, 't2', 'hello')
+  const adds = added.filter(argv => argv.includes('add'))
+  expect(adds.length).toBe(1)
+  expect(adds[0]!.join(' ')).toContain('mcp add claude_app -e SWITCHBOARD_BOX=${SWITCHBOARD_BOX}')
+  expect(lastArgv.join(' ')).toContain('MCPTool(claude_app__*)')
+})
+
+test('sharing can be turned off', async ($, on) => {
+  stand(on, [])
+  storeValues = { isShared: false }
+  await turn($, 't1', 'SWITCH:grok')
+  await turn($, 't2', 'hello')
+  expect(lastArgv.join(' ').includes('claude_app')).toBe(false)
+  expect(added.some(argv => argv.includes('add'))).toBe(false)
+})
+
+test('a Read only chat may look with a connector, not change anything', () => {
+  for (const name of ['list_issues', 'search_threads', 'get_thread', 'ads_get_ad_accounts', 'offplan_search', 'readDocument']) expect(isLookOnly(name)).toBe(true)
+  for (const name of ['create_issue', 'send_message', 'delete_draft', 'update_values', 'get_and_delete', 'ads_boost_ig_post', 'unknown_thing']) expect(isLookOnly(name)).toBe(false)
+})
+
+test('a connector is found by what it does or by its name', () => {
+  const tools = [
+    { name: 'mcp__1a59__list_issues', description: 'Lists issues in a Linear workspace' },
+    { name: 'mcp__1a59__list_teams', description: 'Lists teams in Linear' },
+    { name: 'mcp__Gmail__search_threads', description: 'Searches email' },
+  ]
+  expect(search(tools, 'linear issues')[0]?.name).toBe('mcp__1a59__list_issues')
+  expect(search(tools, 'email')[0]?.name).toBe('mcp__Gmail__search_threads')
+  expect(search(tools, 'zzz')).toEqual([])
+})
+
+test('the answer shows piece by piece, with a break after each step', async ($, on) => {
+  stand(on, [])
+  held(on, { bound: 'grok' })
+  pieces = [
+    '{"type":"text","data":"Let me "}\n{"type":"text","data":"look."}\n{"type":"tool_call","toolName":"read_file","rawInput":{"path":"a.md"}}\n',
+    '{"type":"text","data":"Done."}\n{"type":"end","sessionId":"s1","usage":{"input_tokens":1,"output_tokens":1}}\n',
+  ]
+  await $.turn.start({ turnId: 'p1', text: 'go' })
+  const stream = $.turn.step({ ...STEP, turnId: 'p1' })
+  const texts: string[] = []
+  let piece = await stream.next()
+  while (!piece.done) {
+    if (piece.value.kind === 'text') texts.push(piece.value.text)
+    piece = await stream.next()
+  }
+  expect(texts.length).toBeGreaterThan(1)
+  expect(piece.value.answer).toBe('Let me look.\n\nDone.')
+})
+
+test('an ordinary answer on Read only carries no warning', async ($, on) => {
+  stand(on, [], [], 10, TOOLS, true, '{"text":"The rule is formatAED. Permission checks live in can.js.","sessionId":"s1","usage":{}}')
+  held(on, { bound: 'grok' })
+
+  expect(await turn($, 't1', 'which rule?')).toBe('The rule is formatAED. Permission checks live in can.js.')
 })

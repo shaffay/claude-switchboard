@@ -1,6 +1,6 @@
 {
   "name": "switchboard",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Switchboard: run Claude Code chats on Codex, Grok Build or Antigravity from the same text box, with your project rules, live limits, ring gauges and a reserve for your Claude week.",
   "author": { "name": "Shaffay Bajwa", "url": "https://github.com/shaffay" },
   "homepage": "https://github.com/shaffay/claude-switchboard",

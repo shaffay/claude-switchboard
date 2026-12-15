@@ -2,8 +2,11 @@ import type { EngineInterface } from 'claude-code'
 
 import { homeOf, isWindows } from './tools'
 
-export type Project = { cwd: string; dirs: string[]; rules: string[]; memory: string | null; skills: string[] }
+export type Project = { cwd: string; dirs: string[]; rules: string[]; memory: string | null; skills: string[]; texts?: { path: string; text: string }[] }
 
+// Rules and notes up to this long are sent whole. Windows allows much shorter command lines.
+const MAX_FILE = 45_000
+const MAX_FILES = 110_000
 const MAX_ROWS = 14
 const MAX_ROW = 900
 const MAX_TOTAL = 6000
@@ -35,7 +38,9 @@ export async function project($: EngineInterface): Promise<Project> {
   const cwd = await $.session.cwd()
   const home = await homeOf($)
   const found = await $.fs.ancestors({ names: ['CLAUDE.md', 'AGENTS.md'] })
-  const rules = [...new Set(found.map(file => `${file.dir}/${file.name}`))]
+  // The person's own rules for every project come first, as Claude reads them.
+  const own = home && (await $.fs.exists(`${home}/.claude/CLAUDE.md`)) ? [`${home}/.claude/CLAUDE.md`] : []
+  const rules = [...new Set([...own, ...found.map(file => `${file.dir}/${file.name}`)])]
   const slug = cwd.replace(/[^A-Za-z0-9]/g, '-')
   const notes = `${home}/.claude/projects/${slug}/memory`
   const memory = home && (await $.fs.exists(`${notes}/MEMORY.md`)) ? notes : null
@@ -46,6 +51,20 @@ export async function project($: EngineInterface): Promise<Project> {
   const skills = home ? [...shared, ...(await appSkills($, home))] : []
 
   return { cwd, dirs: [...new Set(found.map(file => file.dir))], rules, memory, skills }
+}
+
+// The rules and the notes' index as text, as long as they fit.
+export async function textsOf($: EngineInterface, found: Project): Promise<{ path: string; text: string }[]> {
+  if (await isWindows($)) return []
+  const texts: { path: string; text: string }[] = []
+  let room = MAX_FILES
+  for (const path of [...found.rules, ...(found.memory ? [`${found.memory}/MEMORY.md`] : [])]) {
+    const text = await $.fs.read(path).catch(() => '')
+    if (!text.trim() || text.length > Math.min(MAX_FILE, room)) continue
+    texts.push({ path, text })
+    room -= text.length
+  }
+  return texts
 }
 
 // What a tool that has not seen this chat needs to carry it on.

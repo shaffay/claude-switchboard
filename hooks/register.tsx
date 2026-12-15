@@ -1,20 +1,20 @@
 import { atom, read } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Access, ChatSettings, Engine, Ids, Meter, Pick, Place, Size, Spend, Target, Team } from '../types'
+import type { Access, ChatSettings, Engine, Ids, Meter, Pick, Size, Spend, Target, Team } from '../types'
 import { bar } from './bar'
 import { codexMeter, loadCatalog, NO_CATALOG, NO_METER } from './catalog'
-import { MAX_CALLS, instructions, request, serve } from './connectors'
-import { ENGINES, LABEL, command, liveStep, parse } from './engines'
+import { ENGINES, LABEL, command, isStep, liveStep, liveText, parse } from './engines'
 import type { Step } from './engines'
 import { held, reserve, week } from './guard'
+import { environment, HELPER_NOTE, prepare, SERVER, serveBox } from './helper'
 import { loadIcons } from './icons'
 import { addWeekly, NO_LIMITS, NO_WEEKLY, readLimits, readWeekly, used } from './limits'
 import { applyLook, COCKPIT_SCENE, isLookWanted, saveLook, SCENE } from './look'
 import { popup } from './popup'
-import { digest, project } from './project'
+import { digest, project, textsOf } from './project'
 import { route } from './router'
-import { findTools, isWindows, NO_TOOLS } from './tools'
+import { findTools, NO_TOOLS } from './tools'
 import type { BarView } from './view'
 
 const NO_IDS: Ids = { antigravity: null, codex: null, grok: null }
@@ -28,7 +28,6 @@ const NO_SETTINGS: ChatSettings = {
   access: { antigravity: 'read', codex: 'read', grok: 'read' },
   team: 'solo',
   compactAt: 0,
-  autoConnectors: false,
 }
 
 const ids = atom({ plugin: 'switchboard', key: 'ids' } as const, NO_IDS)
@@ -47,12 +46,13 @@ const icons = atom({ plugin: 'switchboard', key: 'icons' } as const, {})
 const busy = atom({ plugin: 'switchboard', key: 'busy' } as const, null)
 const size = atom({ plugin: 'switchboard', key: 'size' } as const, 'full' as Size)
 const isPinned = atom({ plugin: 'switchboard', key: 'isPinned' } as const, false)
-const place = atom({ plugin: 'switchboard', key: 'place' } as const, { project: '', branch: null, isCloud: false } as Place)
 const claudeEffort = atom({ plugin: 'switchboard', key: 'claudeEffort' } as const, null)
 const exempt = atom({ plugin: 'switchboard', key: 'exempt' } as const, false)
 const confirmFull = atom({ plugin: 'switchboard', key: 'confirmFull' } as const, null)
 const blocked = atom({ plugin: 'switchboard', key: 'blocked' } as const, false)
 const bypassAll = atom({ plugin: 'switchboard', key: 'bypassAll' } as const, false)
+const isShared = atom({ plugin: 'switchboard', key: 'isShared' } as const, true)
+const told = atom({ plugin: 'switchboard', key: 'told' } as const, NO_IDS)
 const isLook = atom({ plugin: 'switchboard', key: 'isLook' } as const, false)
 const open = atom({ plugin: 'switchboard', key: 'open' } as const, [] as string[])
 
@@ -65,7 +65,7 @@ const OPENER = /^(?:SWITCH|BRIDGE):[ \t]*(antigravity|codex|grok|cursor|auto|cla
 const OPENER_PICK = /^(?:SWITCH|BRIDGE):[ \t]*\w+[ \t]+([a-z0-9][\w.-]*)(?:[ \t]+(low|medium|high|xhigh|max))?[ \t]*$/im
 const NO_NOTHING: Meter = NO_METER
 // A tool that was stopped by its permissions usually says one of these.
-const REFUSED = /permission|not granted|not allowed|denied|approval|sandbox|read-only|network access|refused|can't run|cannot run/i
+const REFUSED = /(permission|access|approval)\b[^.\n]{0,40}\b(denied|not granted|required|refused)|auto-denied|read[- ]only|not (allowed|permitted) to|(can't|cannot|could not|unable to) (run|execute|write|edit|commit|push)|raise access/i
 const NEXT_LEVEL: Record<Access, Access> = { read: 'edit', edit: 'full', full: 'read' }
 const SUMMARIZE =
   'Summarize this conversation so it can continue in a new one: the goal, decisions, files touched, what is done and what is next. Under 300 words. Change nothing.'
@@ -110,6 +110,9 @@ const saveSummary = async ($: EngineInterface, engine: Engine, text: string | nu
   $.state.set({ plugin: 'switchboard', key: 'summaries' } as const, { ...(await read($, summaries)), [engine]: text }, { lasts: 'transcript' })
 const setBusy = async ($: EngineInterface, text: string | null) =>
   $.state.set({ plugin: 'switchboard', key: 'busy' } as const, text)
+
+// The Claude app's connectors, MCP servers and skills go with every chat unless turned off.
+const isSharedNow = async ($: EngineInterface) => (await $.store.get('isShared')) !== false
 
 // Full access in every chat, when the person has turned that on.
 const isBypassAll = async ($: EngineInterface) => (await $.store.get('bypassAll')) === true
@@ -160,22 +163,28 @@ const toolsNow = async ($: EngineInterface) => {
   return found
 }
 
-type SendOptions = { access: Access; effort?: string; fresh?: boolean; extra?: string[]; onStep?: (line: string) => void }
+type SendOptions = { access: Access; effort?: string; fresh?: boolean; onStep?: (line: string) => void; onText?: (text: string) => void }
+// `note` is said after the answer, when the Access level may have stopped something.
+type Sent = { isError: boolean; text: string; note?: string }
 
 // One piece of a reply: the answer itself, or a line of what the tool is doing meanwhile.
 type Piece = { kind: 'text' | 'think'; text: string }
 
 // Lines of progress from tools that are working, handed to the chat while they do.
 const makeFeed = () => {
-  const lines: string[] = []
+  const pieces: Piece[] = []
   let wake: (() => void) | null = null
 
   return {
     push: (line: string) => {
-      lines.push(line)
+      pieces.push({ kind: 'think', text: `${line}\n` })
       wake?.()
     },
-    // Hands out progress lines until the work is done, then gives its result.
+    say: (text: string) => {
+      pieces.push({ kind: 'text', text })
+      wake?.()
+    },
+    // Hands out progress lines and pieces of the answer until the work is done, then gives its result.
     follow: async function* follow<T>(work: Promise<T>): AsyncGenerator<Piece, T> {
       let isDone = false
       let value: T | undefined
@@ -185,7 +194,7 @@ const makeFeed = () => {
         error => { failure = error; isDone = true; wake?.() },
       )
       for (;;) {
-        for (let line = lines.shift(); line !== undefined; line = lines.shift()) yield { kind: 'think', text: `${line}\n` }
+        for (let piece = pieces.shift(); piece !== undefined; piece = pieces.shift()) yield piece
         if (isDone) break
         await new Promise<void>(resolve => { wake = resolve })
       }
@@ -203,7 +212,7 @@ const clock = (ms: number) => {
 }
 
 // One call to one tool. A fresh call is a one-off and leaves the conversation as it was.
-const send = async ($: EngineInterface, engine: Engine, prompt: string, options: SendOptions) => {
+const send = async ($: EngineInterface, engine: Engine, prompt: string, options: SendOptions): Promise<Sent> => {
   const bin = (await toolsNow($))[engine]
   if (!bin) {
     return { isError: true, text: `**${LABEL[engine]} is not installed** on this computer. Install it, sign in once, then try again.` }
@@ -211,7 +220,16 @@ const send = async ($: EngineInterface, engine: Engine, prompt: string, options:
   const id = options.fresh ? null : (await read($, ids))[engine]
   const pick = (await read($, picks))[engine]
   const before = (await read($, limits))[engine]
-  const argv = command(engine, prompt, id, options.access, { model: pick.model, effort: pick.effort ?? options.effort ?? null }, { bin, project: await project($), extra: options.extra ?? [] })
+  const found = await project($)
+  const helper = (await isSharedNow($)) ? await prepare($, engine, bin, found) : null
+  // A conversation that began before the connectors were shared hears of them now.
+  const isTold = !helper || !id || (await read($, told))[engine] === id
+  const argv = command(engine, isTold ? prompt : `${prompt}\n\n(${HELPER_NOTE.join('\n')})`, id, options.access, { model: pick.model, effort: pick.effort ?? options.effort ?? null }, {
+    bin,
+    project: id ? found : { ...found, texts: await textsOf($, found) },
+    extra: helper ? HELPER_NOTE : [],
+    helper,
+  })
   let stdout = ''
   let stderr = ''
   let unread = ''
@@ -228,12 +246,23 @@ const send = async ($: EngineInterface, engine: Engine, prompt: string, options:
     void show()
   }
   options.onStep?.(`${LABEL[engine]}: started`)
+  const serving = helper ? serveBox($, helper.box, options.access, text => note({ kind: 'tool', text })) : null
+  // Text that comes after a step starts a paragraph of its own.
+  let hasText = false
+  let hasStepped = false
+  const write = (written: string) => {
+    const text = hasText ? written : written.trimStart()
+    if (!text) return
+    options.onText?.(hasText && hasStepped ? `\n\n${text}` : text)
+    hasText = true
+    hasStepped = false
+  }
   // The clock in the bar keeps counting even while a tool prints nothing.
   const tick = $.clock.every(1000, () => void show())
   void show()
 
   try {
-    for await (const chunk of $.process.spawn({ argv })) {
+    for await (const chunk of $.process.spawn({ argv, env: environment(helper) })) {
       if (chunk.stream === 'stdout') {
         stdout += chunk.text
         unread += chunk.text
@@ -242,24 +271,28 @@ const send = async ($: EngineInterface, engine: Engine, prompt: string, options:
         for (const line of lines) {
           const step = liveStep(engine, line)
           if (step) note(step)
+          if (isStep(engine, line)) hasStepped = true
+          write(liveText(engine, line) ?? '')
         }
       } else stderr = (stderr + chunk.text).slice(-2000)
     }
   } catch (error) {
-    tick.cancel()
     return { isError: true, text: `**${LABEL[engine]} could not run:** ${String(error)}` }
+  } finally {
+    tick.cancel()
+    await serving?.close()
   }
-  tick.cancel()
 
   const reply = parse(engine, stdout)
   await addSpend($, engine, reply.spent, before)
   if (!options.fresh) {
     if (reply.id) await saveId($, engine, reply.id)
+    if (reply.id && helper) await $.state.set({ plugin: 'switchboard', key: 'told' } as const, { ...(await read($, told)), [engine]: reply.id }, { lasts: 'transcript' })
     await meterFor($, engine, reply.tokens)
   }
 
   // Without Full access a tool may silently refuse a command, such as git push.
-  const refused = options.access !== 'full' && ((reply.isError && !reply.text && !stderr.trim()) || REFUSED.test(`${reply.text}\n${stderr}`))
+  const refused = options.access !== 'full' && ((reply.isError && !reply.text && !stderr.trim()) || REFUSED.test(reply.isError ? `${reply.text}\n${stderr}` : reply.text))
   await $.state.set({ plugin: 'switchboard', key: 'blocked' } as const, refused)
   const advice = `Access is "${options.access === 'read' ? 'Read only' : 'Edit only (no commands)'}", which may have stopped it. Set Access to Full access in the bar, then send again.`
 
@@ -267,29 +300,15 @@ const send = async ($: EngineInterface, engine: Engine, prompt: string, options:
     return { isError: true, text: `**${LABEL[engine]} problem:** ${reply.text || stderr.trim() || (refused ? `Nothing came back. ${advice}` : 'No reply came back.')}` }
   }
 
-  return { isError: false, text: refused ? `${reply.text}\n\n> ${advice}` : reply.text }
+  return { isError: false, text: reply.text, ...(refused ? { note: `\n\n> ${advice}` } : {}) }
 }
 
-// The conversation turn: carries over what the tool has not seen, and serves connector calls.
-const converse = async ($: EngineInterface, engine: Engine, prompt: string, effort?: string, onStep?: (line: string) => void) => {
-  const { autoConnectors: connectors } = await read($, settings)
+// The conversation turn: carries over what the tool has not seen.
+const converse = async ($: EngineInterface, engine: Engine, prompt: string, effort?: string, onStep?: (line: string) => void, onText?: (text: string) => void): Promise<Sent> => {
   const summary = (await read($, summaries))[engine]
   const isNew = !(await read($, ids))[engine] || (await read($, last)) !== engine
   const earlier = summary ? `Summary of our earlier conversation:\n${summary}\n\n` : isNew ? await digest($, prompt) : ''
-  const extra = connectors ? await instructions($) : []
-  const options = { access: await accessOf($, engine), extra, ...(effort ? { effort } : {}), ...(onStep ? { onStep } : {}) }
-  // An existing conversation has had its briefing, so it hears of connectors here.
-  const hint = extra.length && (await read($, ids))[engine] ? `\n\n(${extra.join(' ')})` : ''
-
-  let reply = await send($, engine, earlier + prompt + hint, options)
-  for (let calls = 0; connectors && !reply.isError && calls < MAX_CALLS; calls++) {
-    const wanted = request(reply.text)
-    if (!wanted) break
-    await setBusy($, `${LABEL[engine]} is using ${wanted.server}…`)
-    // Nothing asks before the call, so the chat shows that it was made.
-    onStep?.(`${LABEL[engine]}: used ${wanted.server}${wanted.tool ? ` › ${wanted.tool}` : ''}`)
-    reply = await send($, engine, await serve($, wanted), options)
-  }
+  const reply = await send($, engine, earlier + prompt, { access: await accessOf($, engine), ...(effort ? { effort } : {}), ...(onStep ? { onStep } : {}), ...(onText ? { onText } : {}) })
   if (!reply.isError) {
     if (summary) await saveSummary($, engine, null)
     await saveLast($, engine)
@@ -373,7 +392,10 @@ const doctor = async ($: EngineInterface) => {
   })
   const logos = Object.keys(await read($, icons)).join(', ')
 
-  return ['Switchboard found:', ...rows, `- App icons read: ${logos || 'none (plain stand-ins are drawn)'}`].join('\n')
+  const shared = (await $.tool.list()).filter(tool => tool.mcp).length
+  const sharing = (await isSharedNow($)) ? `${shared} connector and MCP tools, with your skills and notes` : 'off'
+
+  return ['Switchboard found:', ...rows, `- Shared with them (${SERVER}): ${sharing}`, `- App icons read: ${logos || 'none (plain stand-ins are drawn)'}`].join('\n')
 }
 
 // The other tools, the one with most room first.
@@ -426,8 +448,14 @@ async function* answer($: EngineInterface, target: Engine | 'auto', prompt: stri
       }
     }
 
-    const first = yield* feed.follow(converse($, engine, task, effort, feed.push))
-    yield text(first.text)
+    // The answer shows as it is written, where the tool writes it piece by piece.
+    let isWritten = false
+    const first = yield* feed.follow(converse($, engine, task, effort, feed.push, piece => {
+      isWritten = true
+      feed.say(piece)
+    }))
+    if (first.isError || !isWritten) yield text(`${isWritten ? '\n\n' : ''}${first.text}`)
+    if (first.note) yield text(first.note)
     if (first.isError || team === 'solo' || !second) return
 
     const review = yield* feed.follow(send($, second, `Another assistant was asked:\n${prompt}\n\nIt answered:\n${first.text}\n\nCheck that answer and, if files changed, the changes (git diff). Report real problems only. If there are none, reply with exactly LGTM.`, { access: 'read', fresh: true, onStep: feed.push }))
@@ -435,7 +463,7 @@ async function* answer($: EngineInterface, target: Engine | 'auto', prompt: stri
     if (review.isError || /^\W*LGTM\W*$/i.test(review.text) || (await accessOf($, engine)) === 'read') return
 
     const fixed = yield* feed.follow(converse($, engine, `A reviewer reported:\n${review.text}\n\nFix what is valid. Say what you rejected and why.`, effort, feed.push))
-    yield text(`\n\n### After review\n${fixed.text}`)
+    yield text(`\n\n### After review\n${fixed.text}${fixed.note ?? ''}`)
   } finally {
     await setBusy($, null)
     $.clock.after(0, () => void refreshLimits($, true))
@@ -482,7 +510,7 @@ async function viewOf($: EngineInterface): Promise<BarView> {
     busy: await read($, busy),
     size: await read($, size),
     isPinned: await read($, isPinned),
-    place: await read($, place),
+    isShared: await isSharedNow($),
     claudeModel: await $.session.model(),
     claudeEffort: await read($, claudeEffort),
     confirmFull: await read($, confirmFull),
@@ -497,9 +525,10 @@ const toggleBypass = async ($: EngineInterface) => {
   else await $.state.set({ plugin: 'switchboard', key: 'confirmFull' } as const, 'all')
 }
 
-const toggleConnectors = async ($: EngineInterface) => {
-  const was = await read($, settings)
-  await saveSettings($, { autoConnectors: !was.autoConnectors })
+const toggleShared = async ($: EngineInterface) => {
+  const isOn = !(await isSharedNow($))
+  await $.store.set('isShared', isOn)
+  await $.state.set({ plugin: 'switchboard', key: 'isShared' } as const, isOn)
 }
 
 const saveSize = async ($: EngineInterface, value: Size) => {
@@ -520,31 +549,6 @@ const togglePin = async ($: EngineInterface) => {
   const pinned = !(await read($, isPinned))
   await $.store.set('isPinned', pinned)
   await $.state.set({ plugin: 'switchboard', key: 'isPinned' } as const, pinned)
-}
-
-// The project's name as its repository has it, else its folder, and the branch it is on.
-const readPlace = async ($: EngineInterface) => {
-  const cwd = await $.session.cwd()
-  const last = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? ''
-  const repo = await $.session.repo().catch(() => null)
-  const git = (await isWindows($)) ? 'git.exe' : '/usr/bin/git'
-  const branch = repo ? await $.process.run([git, '-C', cwd, 'branch', '--show-current'], { timeoutMs: 5_000 }).then(done => done.stdout.trim(), () => '') : ''
-  const now: Place = {
-    project: last((repo?.remote ?? '').replace(/\.git$/, '')) || last(cwd),
-    branch: branch || null,
-    isCloud: (await $.env.get('CLAUDE_CODE_REMOTE')) === 'true',
-  }
-  await $.state.set({ plugin: 'switchboard', key: 'place' } as const, now)
-}
-
-// The switch at the foot of the panel: back to Claude, or on to the tool used last.
-const power = async ($: EngineInterface, target: Target) => {
-  if (target !== 'off') {
-    await $.store.set('lastTarget', target)
-    return saveBound($, 'off')
-  }
-  const was = await $.store.get('lastTarget')
-  return saveBound($, typeof was === 'string' ? (toTarget(was) ?? 'auto') : 'auto')
 }
 
 const showLook = async ($: EngineInterface, isOn: boolean) => {
@@ -579,7 +583,6 @@ export const register: Register = on => {
     if (opened) await saveBound($, opened)
     await restoreSize($)
     await $.state.set({ plugin: 'switchboard', key: 'isLook' } as const, await applyLook($))
-    $.clock.after(0, () => void readPlace($))
     $.clock.after(0, () => void refreshAll($, false))
 
     return next(e)
@@ -641,7 +644,7 @@ export const register: Register = on => {
 
   for (const [name, engine] of SHORTCUTS) {
     on('command.run', { command: name }, async ($, e) => ({
-      text: e.args.trim() ? (await converse($, engine, e.args.trim())).text : `Type your task after /${name}.`,
+      text: e.args.trim() ? await converse($, engine, e.args.trim()).then(done => `${done.text}${done.note ?? ''}`) : `Type your task after /${name}.`,
       isTextDisplayOnly: true,
     }))
   }
@@ -652,11 +655,10 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('turn.start', async ($, e, next) => {
+  on('turn.start', async (_, e, next) => {
     if (!e.agentId) {
       typed.set(e.turnId, e.text)
-      $.clock.after(0, () => void readPlace($))
-    }
+      }
 
     return next(e)
   })
@@ -739,18 +741,16 @@ export const register: Register = on => {
       bypassAll: () => void toggleBypass($),
       team: (team: Team) => void saveSettings($, { team }),
       compactAt: compactAt => void saveSettings($, { compactAt }),
-      connectors: () => void toggleConnectors($),
+      connectors: () => void toggleShared($),
       look: () => void isLookWanted($).then(was => showLook($, !was)),
       compactClaude: () => void compactClaude($),
       compact: engine => $.clock.after(0, () => void compact($, engine).then(note => $.ui.toast(note))),
       restart: engine => void restart($, engine),
       refresh: () => {
-        $.clock.after(0, () => void readPlace($))
-        $.clock.after(0, () => void refreshAll($, true))
+            $.clock.after(0, () => void refreshAll($, true))
       },
       size: value => void saveSize($, value),
       pin: () => void togglePin($),
-      power: () => void power($, target),
       toggle: panel =>
         void read($, open).then(was => {
           // One panel at a time keeps the bar short.
@@ -795,7 +795,7 @@ export const register: Register = on => {
 
   on('ui.message', async ($, e, next) => {
     if (e.element === 'sw-bypass') await toggleBypass($)
-    if (e.element === 'sw-connectors') await toggleConnectors($)
+    if (e.element === 'sw-connectors') await toggleShared($)
     const chosen = toTarget(e.element.replace(/^go-/, ''))
     if (e.element.startsWith('go-') && chosen) {
       await saveBound($, chosen)

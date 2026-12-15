@@ -168,11 +168,11 @@ function models(table: any, view: BarView, act?: BarActions): RenderElement {
 
 const BYPASS = { label: 'Full access in every chat', note: 'tools run any command without asking' }
 const LOOK = { label: 'Cockpit look', note: 'dark neon glass for the bar, the chat and the message box' }
-const CONNECTORS = { label: 'Use my Claude connectors', note: 'in this chat, without asking: can send, post and delete' }
+const CONNECTORS = { label: 'Share my Claude connectors, MCPs and skills', note: 'with every tool, without asking; Read only chats can only look' }
 
 function options(table: any, view: BarView, act?: BarActions): RenderElement {
   const { Box, Text, Button, Client } = table
-  const isOn = { bypass: view.bypassAll, connectors: view.settings.autoConnectors, look: view.isLook }
+  const isOn = { bypass: view.bypassAll, connectors: view.isShared, look: view.isLook }
   return (
     <Box key="switches" flexDirection="column" width="100%" gap={1}>
       {act ? (
@@ -188,7 +188,7 @@ function options(table: any, view: BarView, act?: BarActions): RenderElement {
           <Client key="sw-look" module="./switch.tsx" width="100%" height={2} props={{ ...LOOK, isOn: isOn.look, color: BLUE }} />
         </Box>
       )}
-      <Text key="skills" dimColor>✓ Your Claude skills and plugins are always shared</Text>
+      <Text key="skills" dimColor>✓ Your project rules and Claude's notes always go with a chat</Text>
       <Box key="levels" flexDirection="column">
         <Text dimColor>Access levels</Text>
         {[['Read only', 'answers, changes nothing', GREY], ['Edit only', 'edits files, runs no commands', '#F5A524'], ['Full access', 'runs commands and git push', '#F0506E']].map(([name, note, color]) => (

@@ -1,4 +1,4 @@
-import type { Access, ChatSettings, Engine, Limit, Limits, Meter, Pick, Place, Size, Spend, Target, Team, Tools } from '../types'
+import type { Access, ChatSettings, Engine, Limit, Limits, Meter, Pick, Size, Spend, Target, Team, Tools } from '../types'
 import type { IconName, Mark } from './gauge'
 import type { ToneName } from './glass'
 import { longest, shortest } from './limits'
@@ -57,7 +57,7 @@ export type BarView = {
   size: Size
   // New chats open with the whole panel.
   isPinned: boolean
-  place: Place
+  isShared: boolean
   // Claude's own model and effort, as the pickers under the text box have them.
   claudeModel: string
   claudeEffort: string | null
@@ -87,7 +87,6 @@ export type BarActions = {
   toggle: (panel: string) => void
   size: (size: Size) => void
   pin: () => void
-  power: () => void
 }
 
 // `more` is the second half of a ring's card: tokens for the context, the time left for a limit.
@@ -158,7 +157,10 @@ export const claudeName = (id: string): string => {
   return `${family[0]!.toUpperCase()}${family.slice(1)} ${major}${minor ? `.${minor}` : ''}`
 }
 
-const capital = (word: string) => (word ? word[0]!.toUpperCase() + word.slice(1) : word)
+// The tool's models, its own default first.
+export const modelsOf = (view: BarView) => [{ value: DEFAULT, label: 'Default' }, ...view.models.map(id => ({ value: id, label: id }))]
+
+export const capital = (word: string) => (word ? word[0]!.toUpperCase() + word.slice(1) : word)
 export const titleOf = (view: BarView) => (view.target === 'off' ? 'Claude' : view.target === 'auto' ? 'Auto' : LABEL[view.target])
 export const subtitleOf = (view: BarView) => {
   const { target, pick } = view

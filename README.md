@@ -9,13 +9,12 @@ Switchboard adds a control bar above the prompt in the Claude desktop app and Cl
 ## What you get
 
 - **One-click switching.** Logos for Claude, ✦ Auto, Codex, Grok Build and Antigravity. The logos are read from the apps installed on your computer; nothing is bundled.
-- **Two sizes, and out of the way.** The whole Model Control Center, or one slim bar with the tool, its access and the rings. ⌃ folds the panel to the slim bar, and ⌄ on the slim bar tucks it away behind the message box. New chats open as you left the last one; press the pin to always open them expanded.
+- **Two sizes, and out of the way.** The whole Model Control Center, or one slim bar with the tool, its model and the rings. ⌃ folds the panel to the slim bar, and ⌄ on the slim bar tucks it away behind the message box. New chats open as you left the last one; press the pin to always open them expanded.
 - **Live progress.** Follow the current step and elapsed time in the bar, at any size. The chat shows activity as the tool reports it.
 - **The Cockpit look.** Dark glass with cyan and violet light for the bar, and a matching theme for the whole chat: the background, your messages and the message box. It is dark, and on by default. Turn it off under Options or with `/switch look off`, and the bar goes back to the app's own colours, light or dark.
 - **Ring cards.** How full the chat is in tokens, the 5-hour limit (or Claude's week), and the selected tool's week or month, with the time left until each limit resets. If you use the skins plugin, its own usage row steps aside while the bar is open, since it shows the same rings.
 - **Active model.** Press the card to see who can answer, with each tool's plan and usage, and pick one.
 - **Quick actions.** Limits, This chat, Tools and Options open a panel above the bar. Limits fetches fresh figures.
-- **Where you are.** The foot of the panel shows the project, its git branch and Claude's own model. The switch beside them sends the chat to the tool you used last, or back to Claude.
 - **Usage of this chat.** How many messages and tokens this chat has used on each tool, and how far that moved the tool's own limit.
 - **Every limit at a glance.** Claude, Codex, Grok Build and Antigravity, read from each tool's own usage report. No tokens or logins are read by the plugin.
 - **Auto.** Picks a tool per message: design work to Antigravity, code work to Codex, quick questions to Grok Build. It skips a tool that is nearly at its limit and any tool that is not installed.
@@ -24,7 +23,8 @@ Switchboard adds a control bar above the prompt in the Claude desktop app and Cl
 - **Ultra modes.** Build + review (a second tool checks the first), Plan + build + review, or Ask all three.
 - **Compact.** One button, for the selected tool or for Claude's own chat, or Auto-compact at 50k, 100k, 200k or 400k tokens. The old conversation becomes a short summary that opens a fresh, small one.
 - **A reserve for Claude.** Other chats stop at 95% of your weekly Claude limit so the last 5% stays free for switching. `/reserve 10` changes it, `/reserve off` removes it. It only applies when another tool is installed.
-- **Connectors, if you want them.** Let another tool call the connectors you have in Claude (Gmail, Linear, Drive and so on). It is off until you turn it on in a chat; after that the calls run without asking.
+- **Everything Claude has, by default.** Codex, Grok Build and Antigravity use the connectors and MCP servers of your Claude app (Gmail, Linear, Drive and so on), your Claude skills, your `CLAUDE.md` rules and Claude's memory notes, as tools of their own. They call them without asking. A chat on Read only can only look things up. Turn it off under Options.
+- **Answers as they are written.** Grok Build and Antigravity write into the chat word by word, as Claude does. Codex hands its answer over whole.
 - **Works after a restart.** Every chat remembers its tool, model, access and usage.
 
 ## Install
@@ -60,15 +60,16 @@ Switchboard finds them in the usual places (`~/.local/bin`, Homebrew, npm, the C
 
 ## How it works
 
-Switchboard is a Claude Code mod. When a chat is switched, it answers the turn itself by running the other tool's own command line (`codex exec`, `grok -p`, `agy -p`) and returns the text, so no request goes to Claude. The first message to a tool is prefixed with your `CLAUDE.md` / `AGENTS.md` files, your Claude memory notes and a pointer to your skills; a tool joining an ongoing chat also gets the recent messages. Limits come from `codex app-server`, `grok usage` and `agy usage`.
+Switchboard is a Claude Code mod. When a chat is switched, it answers the turn itself by running the other tool's own command line (`codex exec`, `grok -p`, `agy -p`) and returns the text, so no request goes to Claude. The first message to a tool carries your `CLAUDE.md` / `AGENTS.md` files and your Claude memory notes; a tool joining an ongoing chat also gets the recent messages. Connectors and skills reach the tools through a small MCP server, `scripts/claude_mcp.py`, that each of them starts. It holds no login: every call goes back to the Claude app, which makes it. Limits come from `codex app-server`, `grok usage` and `agy usage`.
 
 ## Good to know
 
 - **Access.** Read only is the default. Edit only lets the tool change files but not run commands, so `git push` is refused. Full access (bypass) lets it run any command without asking. It is off until you confirm. `/switch full` and `/switch bypass` do the same from the keyboard.
 - **Privacy.** What you type, and the recent chat when you switch, is sent to the provider of the tool you pick, under that provider's terms.
-- **Claude connectors** run through Claude's own connection. They are off until you turn the switch on in a chat. From then on the tool's calls run without asking, so it can send, post or delete through them; each call is shown in the chat.
-- Images and attachments are not passed to the other tools. Replies arrive whole, not streamed.
-- On Linux the logos are drawn as plain stand-ins. The Codex limit reader needs Python (`python3`, or `python` on Windows). On Windows only `.exe` installs are found, including the Codex inside the ChatGPT app. Tested on macOS with Codex, Grok Build 2.0 and Antigravity 1.5.
+- **Connectors are on from the start, and nobody is asked before a call.** On Read only, the default, a tool can call only what looks things up, judged by the tool's name (`list_issues`, `search_threads`). On Edit only or Full access it can also send, post and delete. Each call is shown in the chat, and a tool you have blocked for Claude stays blocked.
+- **One entry in two tools' settings.** Grok Build and Antigravity take MCP servers only from their own settings, so Switchboard adds one there, `claude_app`, the first time you use them. It offers nothing when you use those tools by themselves. To remove it: `grok mcp remove claude_app`, `agy mcp remove claude_app`. Codex needs no entry.
+- Images and attachments are not passed to the other tools.
+- On Linux the logos are drawn as plain stand-ins. The Codex limit reader and the connectors need Python (`python3`, or `python` on Windows). On Windows only `.exe` installs are found, including the Codex inside the ChatGPT app. Tested on macOS with Codex, Grok Build 2.0 and Antigravity 1.5.
 
 ## Develop
 

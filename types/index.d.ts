@@ -14,8 +14,6 @@ export type Limit = { label: string; percent: number; resets?: number }
 export type Limits = Record<Engine, Limit[]> & { at: number; plans?: Partial<Record<Engine, string>> }
 // How much of the bar shows: the whole panel, one slim bar, or a thin row with an arrow.
 export type Size = 'full' | 'slim' | 'thin'
-// Where the chat works: the project's name and its git branch.
-export type Place = { project: string; branch: string | null; isCloud: boolean }
 export type Tools = Record<Engine, string | null>
 // What this chat has used of one tool, and that tool's limits when it first did.
 export type Spend = { tokens: number; turns: number; base: Limit[] | null }
@@ -24,8 +22,6 @@ export type ChatSettings = {
   access: Record<Engine, Access>
   team: Team
   compactAt: number
-  // Connector calls run without asking. (An older `connectors` meant: ask before every call.)
-  autoConnectors: boolean
 }
 
 declare module 'claude-code' {
@@ -49,7 +45,10 @@ declare module 'claude-code' {
       busy: string | null
       size: Size
       isPinned: boolean
-      place: Place
+      // The Claude app's connectors, MCP servers and skills go with the chat.
+      isShared: boolean
+      // The conversation of each tool that has been told of them.
+      told: Ids
       // The effort Claude's last reply was asked for.
       claudeEffort: string | null
       exempt: boolean

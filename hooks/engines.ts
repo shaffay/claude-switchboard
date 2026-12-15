@@ -1,4 +1,6 @@
 import type { Access, Engine, Pick } from '../types'
+import { helperArgs } from './helper'
+import type { Helper } from './helper'
 import type { Project } from './project'
 import { ENGINES, LABEL } from './tools'
 
@@ -6,16 +8,26 @@ export { ENGINES, LABEL }
 
 // Antigravity's plan mode otherwise writes a plan file instead of answering.
 const ANSWER_ONLY =
-  'This is read-only: change nothing and write no plan document. Put the full answer in your reply.\n\n'
+  'This is read-only: change nothing and write no plan document. Shell commands are refused here and end your turn: use your file, search and MCP tools instead. Put the full answer in your reply.\n\n'
 
-// Sent once, ahead of the first message of a conversation.
-export const briefing = (prompt: string, project: Project, extra: string[] = []) => {
+// Sent once, ahead of the first message of a conversation. Rules and notes short enough are put in
+// whole, as Claude has them, which saves the tool a round of reading; the rest are named.
+export const briefing = (prompt: string, project: Project, extra: string[] = [], canWrite = false) => {
+  const texts = project.texts ?? []
+  const isShown = (path: string) => texts.some(one => one.path === path)
+  const index = project.memory ? `${project.memory}/MEMORY.md` : null
   const files = [
-    ...project.rules.map(path => `${path} (project rules)`),
-    ...(project.memory ? [`${project.memory}/MEMORY.md (notes from earlier sessions; open the linked files that matter for the task)`] : []),
+    ...project.rules.filter(path => !isShown(path)).map(path => `${path} (project rules)`),
+    ...(index && !isShown(index) ? [`${index} (notes from earlier sessions)`] : []),
   ]
   return [
     ...(files.length ? ['Before answering, read these files and follow them:', ...files.map((file, i) => `${i + 1}. ${file}`)] : []),
+    ...texts.flatMap(one => [`<file path="${one.path}">`, one.text.trim(), '</file>']),
+    ...(texts.length ? ['Follow the files above: they are the rules of this project and the notes of earlier sessions.'] : []),
+    ...(project.memory ? [`The notes are Claude's memory, in ${project.memory}. Open the linked files that matter for the task.`] : []),
+    ...(project.memory && canWrite
+      ? ['When the person tells you something lasting (who they are, how they want work done, a decision), keep it there as Claude does: one short .md file for one fact, and one line for it in MEMORY.md.']
+      : []),
     ...(project.skills.length
       ? [`Skills: if the task matches one, read its SKILL.md under ${project.skills.join(' or ')} and follow it.`]
       : []),
@@ -28,7 +40,7 @@ export const briefing = (prompt: string, project: Project, extra: string[] = [])
   ].join('\n')
 }
 
-export type Launch = { bin: string; project: Project; extra?: string[] }
+export type Launch = { bin: string; project: Project; extra?: string[]; helper?: Helper | null }
 
 export const command = (
   engine: Engine,
@@ -38,7 +50,8 @@ export const command = (
   pick: Pick = { model: null, effort: null },
   launch: Launch,
 ): string[] => {
-  const text = id ? prompt : briefing(prompt, launch.project, launch.extra)
+  const text = id ? prompt : briefing(prompt, launch.project, launch.extra, access !== 'read')
+  const shared = helperArgs(engine, launch.helper ?? null)
   const readOnly = access === 'read'
   const full = access === 'full'
 
@@ -49,8 +62,10 @@ export const command = (
       '--output-format',
       'streaming-json',
       '--permission-mode',
-      full ? 'bypassPermissions' : readOnly ? 'plan' : 'acceptEdits',
+      // Plan mode would end a turn to write a plan; the denied tools are what keep it read-only.
+      full ? 'bypassPermissions' : readOnly ? 'default' : 'acceptEdits',
       ...(readOnly ? ['--deny', 'Edit', '--deny', 'Write', '--deny', 'Bash'] : []),
+      ...shared,
       ...(pick.model ? ['-m', pick.model] : []),
       ...(pick.effort ? ['--reasoning-effort', pick.effort] : []),
       ...(id ? ['-r', id] : []),
@@ -69,6 +84,7 @@ export const command = (
       readOnly ? 'plan' : 'accept-edits',
       ...(full ? ['--dangerously-skip-permissions'] : []),
       '--disable-slash-commands',
+      ...shared,
       ...dirs.flatMap(dir => ['--add-dir', dir]),
       // Antigravity names a model with its effort: gemini-4-neon-high.
       ...(pick.model ? ['--model', pick.effort ? `${pick.model}-${pick.effort}` : pick.model] : []),
@@ -86,6 +102,7 @@ export const command = (
     full ? 'danger-full-access' : readOnly ? 'read-only' : 'workspace-write',
     ...(pick.model ? ['-m', pick.model] : []),
     ...(pick.effort ? ['-c', `model_reasoning_effort="${pick.effort}"`] : []),
+    ...shared,
     ...(id ? ['resume', id] : []),
     '--json',
     '--skip-git-repo-check',
@@ -152,7 +169,15 @@ const parseGrok = (stdout: string): Reply => {
   const all = events(stdout)
   const end = all.find(one => one.type === 'end')
   if (!end) return fromData(json(stdout.slice(stdout.indexOf('{'))))
-  const text = all.flatMap(one => (one.type === 'text' ? [str(one.data) ?? ''] : [])).join('')
+  // What it says after using a tool starts a paragraph of its own.
+  let text = ''
+  let hasStepped = false
+  for (const one of all) {
+    if (one.type === 'tool_call') hasStepped = true
+    if (one.type !== 'text' || !str(one.data)) continue
+    text += `${text && hasStepped ? '\n\n' : ''}${str(one.data)}`
+    hasStepped = false
+  }
 
   return fromData({ ...end, text })
 }
@@ -164,6 +189,24 @@ const parseAgy = (stdout: string): Reply => {
 
 export const parse = (engine: Engine, stdout: string): Reply =>
   engine === 'codex' ? parseCodex(stdout) : engine === 'grok' ? parseGrok(stdout) : parseAgy(stdout)
+
+// A piece of the answer itself, from one line of live output, for the chat to show as it comes.
+// Codex hands its answer over whole, so it has none.
+export const liveText = (engine: Engine, line: string): string | null => {
+  const e = json(line)
+  if (engine === 'grok') return e?.type === 'text' ? str(e.data) : null
+  if (engine !== 'antigravity' || e?.event !== 'step_update') return null
+  const step = e.step_update as { step_type?: string; text_delta?: string } | undefined
+  return step?.step_type === 'agent_response' ? str(step.text_delta) : null
+}
+
+// Whether a line of live output is the tool going off to do something.
+export const isStep = (engine: Engine, line: string): boolean => {
+  const e = json(line)
+  return engine === 'grok'
+    ? e?.type === 'tool_call'
+    : engine === 'antigravity' && (e?.step_update as { step_type?: string } | undefined)?.step_type === 'tool'
+}
 
 // What a tool is doing right now, read from one line of its live output.
 export type Step = { kind: 'think' | 'tool' | 'write'; text: string }
@@ -201,6 +244,7 @@ export const liveStep = (engine: Engine, line: string): Step | null => {
     const item = e.item as { type?: string; command?: string; text?: string; phase?: string; tool?: string; server?: string } | undefined
     if (e.type === 'item.started' && item?.type === 'command_execution') return { kind: 'tool', text: doing('command', item.command ?? '') }
     if (e.type === 'item.started' && (item?.type === 'file_change' || item?.type === 'patch')) return { kind: 'tool', text: 'Editing files' }
+    if (item?.type === 'mcp_tool_call' && item.server === 'claude_app') return null
     if (e.type === 'item.started' && item?.type === 'mcp_tool_call') return { kind: 'tool', text: `Using ${item.server ?? 'a connector'} ${item.tool ?? ''}`.trim() }
     if (e.type === 'item.started' && item?.type === 'web_search') return { kind: 'tool', text: 'Searching the web' }
     if (e.type === 'item.started' && item?.type === 'reasoning') return { kind: 'think', text: 'Thinking' }
@@ -210,6 +254,7 @@ export const liveStep = (engine: Engine, line: string): Step | null => {
 
   if (engine === 'grok') {
     if (e.type === 'thought') return { kind: 'think', text: 'Thinking' }
+    if (e.type === 'tool_call' && /^(search_tool|use_tool)$/.test(str(e.toolName) ?? '')) return null
     if (e.type === 'tool_call') return { kind: 'tool', text: doing(str(e.toolName) ?? str(e.title) ?? 'a tool', firstText(e.rawInput)) }
     if (e.type === 'text') return { kind: 'write', text: 'Writing the answer' }
     return null
@@ -217,6 +262,7 @@ export const liveStep = (engine: Engine, line: string): Step | null => {
 
   const step = e.step_update as { state?: string; step_type?: string; tool_name?: string; tool_info?: { parameters?: unknown }; text_delta?: string } | undefined
   if (e.event !== 'step_update' || step?.state !== 'ACTIVE') return null
+  if (step.step_type === 'tool' && step.tool_name === 'call_mcp_tool') return null
   if (step.step_type === 'tool') return { kind: 'tool', text: doing(step.tool_name ?? 'a tool', firstText(step.tool_info?.parameters)) }
   if (step.step_type === 'agent_response' && step.text_delta) return { kind: 'write', text: 'Writing the answer' }
 

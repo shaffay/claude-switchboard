@@ -111,6 +111,14 @@ export function iconButton(table: Table, isLook: boolean, { key, label, icon, to
   )
 }
 
+// The glass round a picker. The control inside is the app's own.
+export function frame(table: Table, isLook: boolean, key: string, select: RenderElement): RenderElement {
+  const { Box } = table
+  const paint = isLook ? { borderColor: '#39457a', backgroundColor: '#141b3acc' } : { borderDimColor: true }
+
+  return <Box key={key} minWidth={0} flexShrink={1} borderStyle="round" paddingX={0} paddingY={0} {...paint}>{select}</Box>
+}
+
 // A thin upright line between two parts of a row.
 export function rule(table: Table, isLook: boolean, key: string): RenderElement {
   const { Box } = table

@@ -9,7 +9,7 @@ const run = (engine: 'codex' | 'grok' | 'antigravity', access: 'read' | 'edit' |
 
 test('read only never asks a tool to edit', () => {
   expect(run('codex', 'read')).toContain('read-only')
-  expect(run('grok', 'read')).toContain('plan')
+  expect(run('grok', 'read')).toContain('--deny Edit --deny Write --deny Bash')
   expect(run('antigravity', 'read')).toContain('--mode plan')
 })
 
