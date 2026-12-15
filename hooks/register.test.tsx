@@ -1,6 +1,9 @@
 import { expect, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
+import { planOf } from './limits'
+import { claudeName } from './view'
+
 const STEP = { index: 0, model: 'claude', messageCount: 1 }
 let lastArgv: readonly string[] = []
 let pieces: string[] | null = null
@@ -21,6 +24,8 @@ const stand = (on: Parameters<TestBody>[1], seen: string[], history: string[] = 
   on('fs.exists', (_, e) => ({ value: onWindows ? e.path.endsWith('\\.local\\bin\\grok.exe') : found }))
   on('fs.ancestors', () => ({ value: [] }))
   on('session.cwd', () => ({ value: '/work' }))
+  on('session.model', () => ({ value: 'claude-opus-5-5' }))
+  on('session.repo', () => ({ value: null }))
   on('session.messages', () => ({
     value: history.map(text => ({ role: 'user' as const, text, toolUses: [] })),
   }))
@@ -256,15 +261,67 @@ test('while a tool works, the chat shows what it is doing', async ($, on) => {
   expect(piece.value.answer).toBe('all done')
 })
 
-test('the bar folds down to one row and comes back from the arrow', async ($, on) => {
+test('the panel folds to a slim bar, then to a thin row, and comes back', async ($, on) => {
   stand(on, [])
 
   const ui = await mount($)
   await ui.press({ key: 'hide' })
   expect((await ui.find({ type: 'Button', key: 'to-codex' })) === undefined).toBe(true)
+  expect((await ui.find({ type: 'Button', key: 'panel-models' })) !== undefined).toBe(true)
+  await ui.press({ key: 'fold' })
+  expect((await ui.find({ type: 'Button', key: 'expand' })) === undefined).toBe(true)
   await ui.press({ key: 'show' })
   expect((await ui.find({ type: 'Button', key: 'to-codex' })) !== undefined).toBe(true)
+  await ui.press({ key: 'hide' })
+  await ui.press({ key: 'expand' })
+  expect((await ui.find({ type: 'Button', key: 'to-codex' })) !== undefined).toBe(true)
   await ui.unmount()
+})
+
+test('the slim bar keeps the permission button and lists who can answer', async ($, on) => {
+  stand(on, [])
+  held(on, { bound: 'codex', size: 'slim', isLook: true })
+
+  const ui = await mount($)
+  expect((await ui.find({ type: 'Button', key: 'cycle' })) !== undefined).toBe(true)
+  await ui.press({ key: 'panel-models' })
+  const card = await beside($)
+  for (const key of ['go-codex', 'go-off', 'go-auto', 'go-grok', 'go-antigravity']) {
+    expect((await card.find({ type: 'Client', key })) !== undefined).toBe(true)
+  }
+  await card.unmount()
+  await ui.unmount()
+})
+
+test('the slim bar opens up to ask before Full access', async ($, on) => {
+  stand(on, [])
+  held(on, { bound: 'codex', size: 'slim', confirmFull: 'chat' })
+
+  const ui = await mount($)
+  expect((await ui.find({ type: 'Button', key: 'full-yes' })) !== undefined).toBe(true)
+  await ui.unmount()
+})
+
+test('the switch at the foot hands the chat to a tool and back to Claude', async ($, on) => {
+  stand(on, [])
+
+  const ui = await mount($)
+  expect((await ui.find({ type: 'Select', key: 'team' })) === undefined).toBe(true)
+  await ui.press({ key: 'power' })
+  expect((await ui.find({ type: 'Select', key: 'team' })) !== undefined).toBe(true)
+  await ui.press({ key: 'power' })
+  expect((await ui.find({ type: 'Select', key: 'team' })) === undefined).toBe(true)
+  await ui.unmount()
+})
+
+test('the rings show real figures: tokens for the context, time left for a limit', () => {
+  expect(claudeName('claude-opus-5-5')).toBe('Opus 5.5')
+  expect(claudeName('claude-sonnet-5-5[1m]')).toBe('Sonnet 5.5')
+  expect(claudeName('claude-opus-4-20250514')).toBe('Opus 4')
+  expect(planOf('{"planType":"prolite"}')).toBe('Pro Lite')
+  expect(planOf('{"plan":"Pro"}')).toBe('Pro')
+  expect(planOf('not json') === undefined).toBe(true)
+  expect(planOf('null') === undefined).toBe(true)
 })
 
 test('on Windows a tool is found as an .exe and run by its full path', async ($, on) => {
@@ -319,4 +376,56 @@ test('the opener line can hand the chat back to Claude', async ($, on) => {
 
   await turn($, 't1', 'SWITCH:grok')
   expect(await turn($, 't2', 'SWITCH:claude')).toContain('Claude')
+})
+
+const withTheme = (on: Parameters<TestBody>[1], isDrawn: boolean, calls: string[]) => {
+  on('theme.set', (_, e) => { calls.push(e.backdrop ? 'set' : 'bare'); return { value: isDrawn ? { isDrawn, requestId: 'r' } : { isDrawn, reason: 'none' } } as never })
+  on('theme.clear', () => { calls.push('clear'); return { value: { isDrawn: false, reason: 'cleared' } } as never })
+}
+
+test('the Cockpit look draws the same controls, on glass', async ($, on) => {
+  stand(on, [])
+  held(on, { bound: 'codex', isLook: true })
+
+  const ui = await mount($)
+  for (const key of ['model', 'effort', 'access', 'team', 'compactAt']) {
+    expect((await ui.find({ type: 'Select', key })) !== undefined).toBe(true)
+  }
+  for (const key of ['to-grok', 'cycle', 'compact', 'new', 'refresh', 'hide', 'panel-limits']) {
+    expect((await ui.find({ type: 'Button', key })) !== undefined).toBe(true)
+  }
+  await ui.press({ key: 'panel-limits' })
+  const floating = await beside($)
+  expect((await floating.find({ type: 'Box', key: 'popup' })) !== undefined).toBe(true)
+  await floating.unmount()
+  await ui.unmount()
+})
+
+test('a chat with Claude can be compacted from the panel', async ($, on) => {
+  stand(on, [])
+  held(on, { isLook: true })
+
+  const ui = await mount($)
+  expect((await ui.find({ type: 'Button', key: 'compact-claude' })) !== undefined).toBe(true)
+  await ui.unmount()
+})
+
+test('the look can be switched off and on, and is only ever cleared by the person', async ($, on) => {
+  const calls: string[] = []
+  stand(on, [])
+  withTheme(on, true, calls)
+  on('command.register', () => ({ value: undefined }) as never)
+
+  const off = await $.command.run({ command: 'switch', args: 'look off' } as never)
+  expect(calls).toEqual(['clear'])
+  expect(off !== undefined).toBe(true)
+  await $.command.run({ command: 'switch', args: 'look' } as never)
+  expect(calls).toEqual(['clear', 'set'])
+})
+
+test('the look lights the chat only for its own scene', async ($, on) => {
+  stand(on, [])
+  const ours = await $.ui.mount({ plugin: 'switchboard', component: 'Backdrop', surface: 'desktop', props: { scene: 'switchboard-cockpit' } as never })
+  expect((await ours.find({ type: 'Svg' })) !== undefined).toBe(true)
+  await ours.unmount()
 })

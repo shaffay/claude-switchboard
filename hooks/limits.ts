@@ -33,6 +33,18 @@ export const grokLimits = (text: string): Limit[] => {
   }
 }
 
+// The plan's name, as the tool itself reports it. Antigravity does not say.
+const PLAN_NAMES: Record<string, string> = { prolite: 'Pro Lite' }
+export const planOf = (text: string): string | undefined => {
+  try {
+    const data = JSON.parse(text) as { planType?: string; plan?: string } | null
+    const name = data?.planType ?? data?.plan
+    return typeof name === 'string' && /^[\w ]{2,16}$/.test(name) ? (PLAN_NAMES[name] ?? name[0]!.toUpperCase() + name.slice(1)) : undefined
+  } catch {
+    return undefined
+  }
+}
+
 // Switchboard's own count since Monday, for a tool that does not share its limit.
 const weekOf = (now: number) => Math.floor((now / 86_400_000 + 3) / 7)
 
@@ -87,7 +99,11 @@ export async function readLimits($: EngineInterface, tools: Tools, force: boolea
     tools.antigravity ? output($, [tools.antigravity, 'usage', '--json']) : '',
   ])
   const keep = (engine: Engine, found: Limit[]) => (found.length ? found : (stored?.[engine] ?? []))
+  const plans = { ...stored?.plans }
+  const codexPlan = planOf(codex)
+  const grokPlan = planOf(grok)
   const limits: Limits = {
+    plans: { ...plans, ...(codexPlan ? { codex: codexPlan } : {}), ...(grokPlan ? { grok: grokPlan } : {}) },
     codex: keep('codex', codexLimits(codex)),
     grok: keep('grok', grokLimits(grok)),
     antigravity: keep('antigravity', agyLimits(antigravity)),

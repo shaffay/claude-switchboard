@@ -11,7 +11,11 @@ export type Catalog = Record<Engine, Model[]>
 export type Week = { percent: number; resetsAt: string | null }
 // resets: when the window refills, in milliseconds since 1970, when the tool says.
 export type Limit = { label: string; percent: number; resets?: number }
-export type Limits = Record<Engine, Limit[]> & { at: number }
+export type Limits = Record<Engine, Limit[]> & { at: number; plans?: Partial<Record<Engine, string>> }
+// How much of the bar shows: the whole panel, one slim bar, or a thin row with an arrow.
+export type Size = 'full' | 'slim' | 'thin'
+// Where the chat works: the project's name and its git branch.
+export type Place = { project: string; branch: string | null; isCloud: boolean }
 export type Tools = Record<Engine, string | null>
 // What this chat has used of one tool, and that tool's limits when it first did.
 export type Spend = { tokens: number; turns: number; base: Limit[] | null }
@@ -43,8 +47,11 @@ declare module 'claude-code' {
       tools: Tools
       icons: Record<string, string>
       busy: string | null
-      // The bar is folded down to one thin row; kept for every chat.
-      hidden: boolean
+      size: Size
+      isPinned: boolean
+      place: Place
+      // The effort Claude's last reply was asked for.
+      claudeEffort: string | null
       exempt: boolean
       // Asking before Full access: for this chat only, or for every chat.
       confirmFull: 'chat' | 'all' | null
@@ -52,6 +59,8 @@ declare module 'claude-code' {
       blocked: boolean
       // Full access in every chat, kept in the plugin's own store and mirrored here so the bar redraws.
       bypassAll: boolean
+      // The Cockpit look is on and this app draws it.
+      isLook: boolean
       // Which detail panels are open: limits, chat, tools, options.
       open: string[]
     }

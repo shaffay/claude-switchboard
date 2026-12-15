@@ -1,9 +1,8 @@
 import { atom, read } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Access, ChatSettings, Engine, Ids, Meter, Pick, Spend, Target, Team } from '../types'
+import type { Access, ChatSettings, Engine, Ids, Meter, Pick, Place, Size, Spend, Target, Team } from '../types'
 import { bar } from './bar'
-import type { BarView } from './bar'
 import { codexMeter, loadCatalog, NO_CATALOG, NO_METER } from './catalog'
 import { MAX_CALLS, instructions, request, serve } from './connectors'
 import { ENGINES, LABEL, command, liveStep, parse } from './engines'
@@ -11,10 +10,12 @@ import type { Step } from './engines'
 import { held, reserve, week } from './guard'
 import { loadIcons } from './icons'
 import { addWeekly, NO_LIMITS, NO_WEEKLY, readLimits, readWeekly, used } from './limits'
+import { applyLook, COCKPIT_SCENE, isLookWanted, saveLook, SCENE } from './look'
 import { popup } from './popup'
 import { digest, project } from './project'
 import { route } from './router'
-import { findTools, NO_TOOLS } from './tools'
+import { findTools, isWindows, NO_TOOLS } from './tools'
+import type { BarView } from './view'
 
 const NO_IDS: Ids = { antigravity: null, codex: null, grok: null }
 const NO_PICK: Pick = { model: null, effort: null }
@@ -44,13 +45,19 @@ const weekly = atom({ plugin: 'switchboard', key: 'weekly' } as const, NO_WEEKLY
 const tools = atom({ plugin: 'switchboard', key: 'tools' } as const, NO_TOOLS)
 const icons = atom({ plugin: 'switchboard', key: 'icons' } as const, {})
 const busy = atom({ plugin: 'switchboard', key: 'busy' } as const, null)
-const hidden = atom({ plugin: 'switchboard', key: 'hidden' } as const, false)
+const size = atom({ plugin: 'switchboard', key: 'size' } as const, 'full' as Size)
+const isPinned = atom({ plugin: 'switchboard', key: 'isPinned' } as const, false)
+const place = atom({ plugin: 'switchboard', key: 'place' } as const, { project: '', branch: null, isCloud: false } as Place)
+const claudeEffort = atom({ plugin: 'switchboard', key: 'claudeEffort' } as const, null)
 const exempt = atom({ plugin: 'switchboard', key: 'exempt' } as const, false)
 const confirmFull = atom({ plugin: 'switchboard', key: 'confirmFull' } as const, null)
 const blocked = atom({ plugin: 'switchboard', key: 'blocked' } as const, false)
 const bypassAll = atom({ plugin: 'switchboard', key: 'bypassAll' } as const, false)
+const isLook = atom({ plugin: 'switchboard', key: 'isLook' } as const, false)
 const open = atom({ plugin: 'switchboard', key: 'open' } as const, [] as string[])
 
+// Plugins that draw a usage band of their own above the prompt.
+const SAME_RINGS: readonly string[] = ['skins']
 const SHORTCUTS = [['ag', 'antigravity'], ['cx', 'codex'], ['gk', 'grok']] as const
 // BRIDGE: is the name this opener had before the plugin was called Switchboard.
 const OPENER = /^(?:SWITCH|BRIDGE):[ \t]*(antigravity|codex|grok|cursor|auto|claude)\b/im
@@ -473,10 +480,15 @@ async function viewOf($: EngineInterface): Promise<BarView> {
     now: await $.clock.now(),
     open: await read($, open),
     busy: await read($, busy),
-    hidden: await read($, hidden),
+    size: await read($, size),
+    isPinned: await read($, isPinned),
+    place: await read($, place),
+    claudeModel: await $.session.model(),
+    claudeEffort: await read($, claudeEffort),
     confirmFull: await read($, confirmFull),
     blocked: await read($, blocked),
     bypassAll: await isBypassAll($),
+    isLook: await read($, isLook),
   }
 }
 
@@ -490,6 +502,61 @@ const toggleConnectors = async ($: EngineInterface) => {
   await saveSettings($, { autoConnectors: !was.autoConnectors })
 }
 
+const saveSize = async ($: EngineInterface, value: Size) => {
+  await $.store.set('size', value)
+  await $.state.set({ plugin: 'switchboard', key: 'size' } as const, value)
+}
+
+// A new chat opens as the last one was left, or whole when the panel is pinned.
+const restoreSize = async ($: EngineInterface) => {
+  const pinned = (await $.store.get('isPinned')) === true
+  const stored = await $.store.get('size')
+  const was = stored ?? ((await $.store.get('hidden')) === true ? 'thin' : 'full')
+  await $.state.set({ plugin: 'switchboard', key: 'isPinned' } as const, pinned)
+  await $.state.set({ plugin: 'switchboard', key: 'size' } as const, !pinned && (was === 'slim' || was === 'thin') ? was : 'full')
+}
+
+const togglePin = async ($: EngineInterface) => {
+  const pinned = !(await read($, isPinned))
+  await $.store.set('isPinned', pinned)
+  await $.state.set({ plugin: 'switchboard', key: 'isPinned' } as const, pinned)
+}
+
+// The project's name as its repository has it, else its folder, and the branch it is on.
+const readPlace = async ($: EngineInterface) => {
+  const cwd = await $.session.cwd()
+  const last = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? ''
+  const repo = await $.session.repo().catch(() => null)
+  const git = (await isWindows($)) ? 'git.exe' : '/usr/bin/git'
+  const branch = repo ? await $.process.run([git, '-C', cwd, 'branch', '--show-current'], { timeoutMs: 5_000 }).then(done => done.stdout.trim(), () => '') : ''
+  const now: Place = {
+    project: last((repo?.remote ?? '').replace(/\.git$/, '')) || last(cwd),
+    branch: branch || null,
+    isCloud: (await $.env.get('CLAUDE_CODE_REMOTE')) === 'true',
+  }
+  await $.state.set({ plugin: 'switchboard', key: 'place' } as const, now)
+}
+
+// The switch at the foot of the panel: back to Claude, or on to the tool used last.
+const power = async ($: EngineInterface, target: Target) => {
+  if (target !== 'off') {
+    await $.store.set('lastTarget', target)
+    return saveBound($, 'off')
+  }
+  const was = await $.store.get('lastTarget')
+  return saveBound($, typeof was === 'string' ? (toTarget(was) ?? 'auto') : 'auto')
+}
+
+const showLook = async ($: EngineInterface, isOn: boolean) => {
+  const isDrawn = await saveLook($, isOn)
+  await $.state.set({ plugin: 'switchboard', key: 'isLook' } as const, isDrawn)
+  if (isOn && !isDrawn) $.ui.toast('This app does not draw looks. The bar keeps its plain colours.')
+}
+
+// Claude's own /compact. It starts in a run of its own, since work a press starts ends with the press.
+const compactClaude = ($: EngineInterface) =>
+  $.clock.after(1, () => $.command.run({ command: 'compact' }).catch((error: unknown) => $.ui.toast(`Compacting failed: ${String(error)}`)))
+
 export const register: Register = on => {
   // The text of each main-loop turn, held until its first model step.
   const typed = new Map<string, string>()
@@ -498,7 +565,7 @@ export const register: Register = on => {
     await $.command.register({
       name: 'switch',
       description: 'Send this chat to Codex, Grok Build, Antigravity or Auto instead of Claude',
-      argumentHint: '[auto | codex | grok | antigravity | claude | read | edit | full | bypass [off] | solo | review | team | council | new | compact | doctor | model <id> | effort <level>]',
+      argumentHint: '[auto | codex | grok | antigravity | claude | read | edit | full | bypass [off] | solo | review | team | council | new | compact | doctor | look [off] | model <id> | effort <level>]',
     })
     await $.command.register({
       name: 'reserve',
@@ -510,8 +577,9 @@ export const register: Register = on => {
     }
     const opened = await linked($)
     if (opened) await saveBound($, opened)
-    // A new chat starts folded down if the last one was left that way.
-    if ((await $.store.get('hidden')) === true) await $.state.set({ plugin: 'switchboard', key: 'hidden' } as const, true)
+    await restoreSize($)
+    await $.state.set({ plugin: 'switchboard', key: 'isLook' } as const, await applyLook($))
+    $.clock.after(0, () => void readPlace($))
     $.clock.after(0, () => void refreshAll($, false))
 
     return next(e)
@@ -524,6 +592,7 @@ export const register: Register = on => {
     const now = await linked($)
     if (now && (word === 'read' || word === 'edit' || word === 'full')) await saveAccess($, now, word)
     if (word === 'bypass') await setBypassAll($, value !== 'off')
+    if (word === 'look') await showLook($, value !== 'off')
     if (word === 'solo' || word === 'review' || word === 'team' || word === 'council') await saveSettings($, { team: word })
 
     let note = ''
@@ -583,8 +652,11 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('turn.start', async (_, e, next) => {
-    if (!e.agentId) typed.set(e.turnId, e.text)
+  on('turn.start', async ($, e, next) => {
+    if (!e.agentId) {
+      typed.set(e.turnId, e.text)
+      $.clock.after(0, () => void readPlace($))
+    }
 
     return next(e)
   })
@@ -613,6 +685,8 @@ export const register: Register = on => {
     if (!target && !opened) {
       const stop = (await read($, exempt)) ? null : await held($)
       if (stop === null) {
+        const effort = e.agentId || e.effort === undefined ? null : String(e.effort)
+        if (effort && effort !== (await read($, claudeEffort))) await $.state.set({ plugin: 'switchboard', key: 'claudeEffort' } as const, effort)
         // Claude answering means the other tools have not seen what follows.
         if (!e.agentId && (await read($, last))) await saveLast($, null)
         return yield* next(e)
@@ -666,13 +740,17 @@ export const register: Register = on => {
       team: (team: Team) => void saveSettings($, { team }),
       compactAt: compactAt => void saveSettings($, { compactAt }),
       connectors: () => void toggleConnectors($),
+      look: () => void isLookWanted($).then(was => showLook($, !was)),
+      compactClaude: () => void compactClaude($),
       compact: engine => $.clock.after(0, () => void compact($, engine).then(note => $.ui.toast(note))),
       restart: engine => void restart($, engine),
-      refresh: () => $.clock.after(0, () => void refreshAll($, true)),
-      hide: isHidden => {
-        void $.store.set('hidden', isHidden)
-        void $.state.set({ plugin: 'switchboard', key: 'hidden' } as const, isHidden)
+      refresh: () => {
+        $.clock.after(0, () => void readPlace($))
+        $.clock.after(0, () => void refreshAll($, true))
       },
+      size: value => void saveSize($, value),
+      pin: () => void togglePin($),
+      power: () => void power($, target),
       toggle: panel =>
         void read($, open).then(was => {
           // One panel at a time keeps the bar short.
@@ -690,10 +768,27 @@ export const register: Register = on => {
     )
   })
 
+  // The skins plugin's usage band shows the same rings, so it steps aside while the bar is open.
+  on('ui.render', { component: 'AbovePromptList' }, async ($, e, next) => {
+    if ((await read($, size)) === 'thin') return next(e)
+
+    return next({ ...e, props: { ...e.props, rows: e.props.rows.filter(row => !SAME_RINGS.includes(row.plugin)) } })
+  })
+
+  // What the Cockpit look draws behind the chat.
+  on('ui.render', { component: 'Backdrop' }, ($, e, next) => {
+    if (e.props.scene !== SCENE) return next(e)
+    const table = $.ui.resolve(e)
+    if (!('Svg' in table)) return next(e)
+    const { Svg } = table
+
+    return <Svg source={COCKPIT_SCENE} alt="" />
+  })
+
   // The open panel floats up over the chat, so the bar keeps its height and nothing needs scrolling.
   on('ui.render', { component: 'BesidePrompt' }, async ($, e, next) => {
     const panels = await read($, open)
-    if (e.surface !== 'desktop' || !panels.length || (await read($, hidden))) return next(e)
+    if (e.surface !== 'desktop' || !panels.length || (await read($, size)) === 'thin') return next(e)
 
     return popup($, e, await viewOf($), e.props)
   })
@@ -701,6 +796,12 @@ export const register: Register = on => {
   on('ui.message', async ($, e, next) => {
     if (e.element === 'sw-bypass') await toggleBypass($)
     if (e.element === 'sw-connectors') await toggleConnectors($)
+    const chosen = toTarget(e.element.replace(/^go-/, ''))
+    if (e.element.startsWith('go-') && chosen) {
+      await saveBound($, chosen)
+      await $.state.set({ plugin: 'switchboard', key: 'open' } as const, [])
+    }
+    if (e.element === 'sw-look') await showLook($, !(await isLookWanted($)))
 
     return next(e)
   })

@@ -1,8 +1,10 @@
 import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
 
 import type { Limit } from '../types'
-import type { BarActions, BarView } from './bar'
+import { TABS } from './view'
+import type { BarActions, BarView } from './view'
 import { BLUE, GREEN, meterLine, toneColor } from './gauge'
+import { LIT } from './glass'
 import { longest } from './limits'
 import { ENGINES, LABEL } from './tools'
 
@@ -95,6 +97,7 @@ const TITLE: Record<string, { name: string; note: string }> = {
   chat: { name: 'This chat', note: 'what each tool has used here' },
   tools: { name: 'Tools', note: 'ready on this computer' },
   options: { name: 'Options', note: 'click a row to change it' },
+  models: { name: 'Active model', note: 'click who answers this chat' },
 }
 
 // The inside of one panel. `act` is given where it is drawn in the bar, which can hold Buttons;
@@ -135,27 +138,54 @@ export function panel($: EngineInterface, e: RenderInput, view: BarView, key: st
         )
       })}
       {key === 'options' ? options(table, view, act) : null}
+      {key === 'models' ? models(table, view, act) : null}
+    </Box>
+  )
+}
+
+// Who can answer, with what is known of each: its model here, and how full its long limit is.
+function models(table: any, view: BarView, act?: BarActions): RenderElement {
+  const { Box, Button, Client } = table
+  const noteOf = (target: (typeof TABS)[number]['value']) => {
+    if (target === 'off') return 'your Claude plan'
+    if (target === 'auto') return 'the best tool for each message'
+    if (!view.tools[target]) return 'not installed'
+    const long = longest(view.limits, target)
+    const plan = view.limits.plans?.[target]
+    return [plan, `${view.modelCount[target]} models`, long ? `${long.percent}% of the ${long.label} used` : ''].filter(Boolean).join(' · ')
+  }
+
+  return (
+    <Box key="targets" flexDirection="column" width="100%">
+      {TABS.map(tab => act ? (
+        <Button key={`go-${tab.value}`} plain label={`${tab.value === view.target ? '●' : '○'} ${tab.name}: ${noteOf(tab.value)}`} onPress={() => act.choose(tab.value)} />
+      ) : (
+        <Client key={`go-${tab.value}`} module="./choice.tsx" width="100%" height={1} props={{ label: tab.name, note: noteOf(tab.value), isChosen: tab.value === view.target }} />
+      ))}
     </Box>
   )
 }
 
 const BYPASS = { label: 'Full access in every chat', note: 'tools run any command without asking' }
+const LOOK = { label: 'Cockpit look', note: 'dark neon glass for the bar, the chat and the message box' }
 const CONNECTORS = { label: 'Use my Claude connectors', note: 'in this chat, without asking: can send, post and delete' }
 
 function options(table: any, view: BarView, act?: BarActions): RenderElement {
   const { Box, Text, Button, Client } = table
-  const isOn = { bypass: view.bypassAll, connectors: view.settings.autoConnectors }
+  const isOn = { bypass: view.bypassAll, connectors: view.settings.autoConnectors, look: view.isLook }
   return (
     <Box key="switches" flexDirection="column" width="100%" gap={1}>
       {act ? (
         <Box key="buttons" flexDirection="column" alignItems="flex-start">
           <Button key="bypass" plain label={`${isOn.bypass ? '☑' : '☐'} ${BYPASS.label}`} onPress={() => act.bypassAll()} />
           <Button key="connectors" plain label={`${isOn.connectors ? '☑' : '☐'} ${CONNECTORS.label}`} onPress={() => act.connectors()} />
+          <Button key="look" plain label={`${isOn.look ? '☑' : '☐'} ${LOOK.label}`} onPress={() => act.look()} />
         </Box>
       ) : (
         <Box key="clients" flexDirection="column" width="100%" gap={1}>
           <Client key="sw-bypass" module="./switch.tsx" width="100%" height={2} props={{ ...BYPASS, isOn: isOn.bypass, color: '#F0506E' }} />
           <Client key="sw-connectors" module="./switch.tsx" width="100%" height={2} props={{ ...CONNECTORS, isOn: isOn.connectors, color: GREEN }} />
+          <Client key="sw-look" module="./switch.tsx" width="100%" height={2} props={{ ...LOOK, isOn: isOn.look, color: BLUE }} />
         </Box>
       )}
       <Text key="skills" dimColor>✓ Your Claude skills and plugins are always shared</Text>
@@ -179,8 +209,10 @@ export function popup($: EngineInterface, e: RenderInput, view: BarView, room: {
   // The message box is centred, so what the gutters leave is its width.
   const prompt = Math.max(36, room.floatColumns - 2 * room.maxColumns)
   const width = Math.min(WIDEST, prompt)
-  const index = Math.max(0, PANELS.findIndex(one => one.key === key))
-  const start = Math.min(prompt - width, Math.max(0, Math.round(((index + 0.5) * prompt) / PANELS.length - width / 2)))
+  // The Active model card sits at the left, and the four buttons fill the right half.
+  const index = PANELS.findIndex(one => one.key === key)
+  const middle = index < 0 ? 0 : 0.5 + (0.5 * (index + 0.5)) / PANELS.length
+  const start = Math.min(prompt - width, Math.max(0, Math.round(middle * prompt - width / 2)))
 
   return (
     <Box width={0}>
@@ -191,11 +223,11 @@ export function popup($: EngineInterface, e: RenderInput, view: BarView, room: {
         right={prompt - width - start}
         width={width}
         borderStyle="round"
-        borderColor={BLUE}
-        backgroundColor="inverseText"
+        borderColor={view.isLook ? LIT : BLUE}
+        backgroundColor={view.isLook ? '#0a0e28' : 'inverseText'}
       >
         {/* A see-through tint over the theme's own background lifts the card off the chat, light or dark. */}
-        <Box key="tint" flexDirection="column" width="100%" backgroundColor={`${BLUE}26`} paddingX={2} paddingY={1}>
+        <Box key="tint" flexDirection="column" width="100%" backgroundColor={view.isLook ? '#1a1f5266' : `${BLUE}26`} paddingX={2} paddingY={1}>
           {panel($, e, view, key, width - 6)}
         </Box>
       </Box>

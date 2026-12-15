@@ -9,17 +9,20 @@ Switchboard adds a control bar above the prompt in the Claude desktop app and Cl
 ## What you get
 
 - **One-click switching.** Logos for Claude, ✦ Auto, Codex, Grok Build and Antigravity. The logos are read from the apps installed on your computer; nothing is bundled.
-- **Fold the bar.** Click ⌄ beside refresh to hide the controls. Click ⌃ Show in the center to bring them back. New chats remember your choice.
-- **Live progress.** Follow the current step and elapsed time in the bar, even when folded. The chat shows activity as the tool reports it.
-- **A cockpit bar.** One full-width row: logos, ring gauges and detail toggles; a second row with the pickers and compaction. The gauges show context, session (5-hour) and week (or month) usage of the selected tool, as hollow rings that turn amber at 75% and red at 92%.
-- **Detail toggles.** Press Limits, This chat, Tools or Options to open a panel. Limits fetches fresh figures and shows when each window resets.
+- **Two sizes, and out of the way.** The whole Model Control Center, or one slim bar with the tool, its access and the rings. ⌃ folds the panel to the slim bar, and ⌄ on the slim bar tucks it away behind the message box. New chats open as you left the last one; press the pin to always open them expanded.
+- **Live progress.** Follow the current step and elapsed time in the bar, at any size. The chat shows activity as the tool reports it.
+- **The Cockpit look.** Dark glass with cyan and violet light for the bar, and a matching theme for the whole chat: the background, your messages and the message box. It is dark, and on by default. Turn it off under Options or with `/switch look off`, and the bar goes back to the app's own colours, light or dark.
+- **Ring cards.** How full the chat is in tokens, the 5-hour limit (or Claude's week), and the selected tool's week or month, with the time left until each limit resets. If you use the skins plugin, its own usage row steps aside while the bar is open, since it shows the same rings.
+- **Active model.** Press the card to see who can answer, with each tool's plan and usage, and pick one.
+- **Quick actions.** Limits, This chat, Tools and Options open a panel above the bar. Limits fetches fresh figures.
+- **Where you are.** The foot of the panel shows the project, its git branch and Claude's own model. The switch beside them sends the chat to the tool you used last, or back to Claude.
 - **Usage of this chat.** How many messages and tokens this chat has used on each tool, and how far that moved the tool's own limit.
 - **Every limit at a glance.** Claude, Codex, Grok Build and Antigravity, read from each tool's own usage report. No tokens or logins are read by the plugin.
 - **Auto.** Picks a tool per message: design work to Antigravity, code work to Codex, quick questions to Grok Build. It skips a tool that is nearly at its limit and any tool that is not installed.
-- **Clear permissions.** A coloured button in the bar shows the level and steps through it: 🔒 Read only, ✎ Edit only (edits files, runs no commands), ⚡ Full access (edits, commands, `git push`; asks you to confirm first). If a request is stopped by the level, the bar says so and offers one click to allow Full access. Turn on **Full access in every chat** under Options to bypass permissions everywhere.
+- **Clear permissions.** A coloured button in the bar shows the level and steps through it: Read only (blue), Edit only (violet; edits files, runs no commands), Full access (gold; edits, commands, `git push`; asks you to confirm first). If a request is stopped by the level, the bar says so and offers one click to allow Full access. Turn on **Full access in every chat** under Options to bypass permissions everywhere.
 - **Model and effort per tool.**
 - **Ultra modes.** Build + review (a second tool checks the first), Plan + build + review, or Ask all three.
-- **Compact.** One button, or Auto-compact at 50k, 100k, 200k or 400k tokens. The old conversation becomes a short summary that opens a fresh, small one.
+- **Compact.** One button, for the selected tool or for Claude's own chat, or Auto-compact at 50k, 100k, 200k or 400k tokens. The old conversation becomes a short summary that opens a fresh, small one.
 - **A reserve for Claude.** Other chats stop at 95% of your weekly Claude limit so the last 5% stays free for switching. `/reserve 10` changes it, `/reserve off` removes it. It only applies when another tool is installed.
 - **Connectors, if you want them.** Let another tool call the connectors you have in Claude (Gmail, Linear, Drive and so on). It is off until you turn it on in a chat; after that the calls run without asking.
 - **Works after a restart.** Every chat remembers its tool, model, access and usage.
