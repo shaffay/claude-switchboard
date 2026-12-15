@@ -152,6 +152,8 @@ test('the permission button steps through the levels and asks before Full access
   expect((await ui.find({ type: 'Button', key: 'full-yes' })) === undefined).toBe(true)
   await ui.press({ key: 'cycle' })
   expect((await ui.find({ type: 'Button', key: 'full-yes' })) !== undefined).toBe(true)
+  // The question takes the place of the pickers, so the bar does not grow.
+  expect((await ui.find({ type: 'Select', key: 'model' })) === undefined).toBe(true)
   await ui.unmount()
 })
 
@@ -185,7 +187,10 @@ test('the detail panels open and close from their toggles', async ($, on) => {
   expect((await ui.find({ type: 'Box', key: 'details' })) === undefined).toBe(true)
   await ui.press({ key: 'panel-limits' })
   expect((await ui.find({ type: 'Box', key: 'd-limits' })) !== undefined).toBe(true)
-  await ui.press({ key: 'panel-limits' })
+  await ui.press({ key: 'panel-tools' })
+  expect((await ui.find({ type: 'Box', key: 'd-limits' })) === undefined).toBe(true)
+  expect((await ui.find({ type: 'Box', key: 'd-tools' })) !== undefined).toBe(true)
+  await ui.press({ key: 'panel-tools' })
   expect((await ui.find({ type: 'Box', key: 'details' })) === undefined).toBe(true)
   await ui.unmount()
 })

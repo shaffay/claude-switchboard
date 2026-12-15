@@ -560,7 +560,8 @@ export const register: Register = on => {
       refresh: () => $.clock.after(0, () => void refreshAll($, true)),
       toggle: panel =>
         void read($, open).then(was => {
-          void $.state.set({ plugin: 'switchboard', key: 'open' } as const, was.includes(panel) ? was.filter(one => one !== panel) : [...was, panel])
+          // One panel at a time keeps the bar short.
+          void $.state.set({ plugin: 'switchboard', key: 'open' } as const, was.includes(panel) ? [] : [panel])
           // Opening the limits fetches them fresh.
           if (panel === 'limits' && !was.includes(panel)) $.clock.after(0, () => void refreshLimits($, true))
         }),

@@ -16,11 +16,11 @@ const TABS: { value: Target; mark: Mark; name: string }[] = [
   { value: 'grok', mark: 'grok', name: 'Grok Build' },
   { value: 'antigravity', mark: 'antigravity', name: 'Antigravity' },
 ]
-// What each level lets a tool do, in words that say what stops working.
+// Short, so the closed picker stays narrow; the Options panel explains each level.
 const ACCESS = [
-  { value: 'read', label: '🔒 Read only: answers, changes nothing' },
-  { value: 'edit', label: '✎ Edit only: edits files, runs no commands' },
-  { value: 'full', label: '⚡ Full access: edits, commands, git push (bypass)' },
+  { value: 'read', label: '🔒 Read only' },
+  { value: 'edit', label: '✎ Edit only' },
+  { value: 'full', label: '⚡ Full access' },
 ]
 const SHORT: Record<Access, { text: string; color?: string }> = {
   read: { text: '🔒 Read only' },
@@ -185,7 +185,7 @@ export async function bar($: EngineInterface, e: RenderInput, view: BarView, act
   ]
 
   return (
-    <Box flexDirection="column" gap="sm" paddingX="md" paddingY="sm" width="100%" borderStyle="round" borderDimColor>
+    <Box flexDirection="column" gap="xs" paddingX="md" paddingY="xs" width="100%" borderStyle="round" borderDimColor>
       <Box key="top" flexDirection="row" alignItems="center" justifyContent="space-between" gap="lg" flexWrap="wrap" width="100%">
         <Box key="who" flexDirection="row" alignItems="center" gap="xs">
           {TABS.map(tab => (
@@ -237,7 +237,22 @@ export async function bar($: EngineInterface, e: RenderInput, view: BarView, act
         </Box>
       </Box>
 
-      {target !== 'off' ? (
+      {view.confirmFull ? (
+        <Box key="confirm" flexDirection="row" alignItems="center" gap="sm" flexWrap="wrap" width="100%">
+          <Text color="error" weight="semibold">
+            ⚡ Full access{view.confirmFull === 'all' ? ' in every chat' : ''}: {engine ? LABEL[engine] : 'every tool'} can run any command, delete files and push code, with no undo.
+          </Text>
+          <Button key="full-yes" variant="primary" label="Turn on" onPress={() => act.allowFull(true)} />
+          <Button key="full-no" label="Cancel" onPress={() => act.allowFull(false)} />
+        </Box>
+      ) : view.blocked && access !== 'full' && target !== 'off' ? (
+        <Box key="blocked" flexDirection="row" alignItems="center" gap="sm" flexWrap="wrap" width="100%">
+          <Text color="warning">⚠ Stopped by {SHORT[access].text}. Commands such as git push need Full access.</Text>
+          <Button key="blocked-fix" variant="primary" label="⚡ Allow full access" onPress={() => act.access('full')} />
+        </Box>
+      ) : null}
+
+      {target !== 'off' && !view.confirmFull ? (
         <Box key="cockpit" flexDirection="row" alignItems="center" justifyContent="space-between" gap="lg" flexWrap="wrap" width="100%">
           <Box key="pickers" flexDirection="row" alignItems="center" gap="md" flexWrap="wrap">
             {engine ? (
@@ -281,26 +296,6 @@ export async function bar($: EngineInterface, e: RenderInput, view: BarView, act
         </Text>
       ) : null}
 
-      {view.blocked && access !== 'full' && target !== 'off' ? (
-        <Box key="blocked" flexDirection="row" alignItems="center" gap="sm" flexWrap="wrap">
-          <Text color="warning">
-            The last request may have been stopped by Access ({SHORT[access].text}). A command such as git push needs Full access.
-          </Text>
-          <Button key="blocked-fix" variant="primary" label="⚡ Allow full access" onPress={() => act.access('full')} />
-        </Box>
-      ) : null}
-
-      {view.confirmFull ? (
-        <Box key="confirm" flexDirection="row" alignItems="center" gap="sm" flexWrap="wrap">
-          <Text color="error">
-            Full access lets {view.confirmFull === 'all' ? 'every tool, in every chat,' : engine ? LABEL[engine] : 'every tool'} run any
-            command on this computer without asking, including deleting files and pushing code. There is no undo.
-          </Text>
-          <Button key="full-yes" label="Turn on" onPress={() => act.allowFull(true)} />
-          <Button key="full-no" label="Cancel" variant="primary" onPress={() => act.allowFull(false)} />
-        </Box>
-      ) : null}
-
       {open.length ? (
         <Box key="details" flexDirection="row" justifyContent="space-between" alignItems="flex-start" gap="xl" flexWrap="wrap" width="100%">
           {isOpen('limits') ? (
@@ -336,6 +331,7 @@ export async function bar($: EngineInterface, e: RenderInput, view: BarView, act
           {isOpen('options') ? (
             <Box key="d-options" flexDirection="column" gap="xs" alignItems="flex-start">
               <Text size="caption" weight="semibold" dimColor>OPTIONS</Text>
+              <Text size="caption" dimColor>🔒 Read only: answers, changes nothing. ✎ Edit only: edits files, runs no commands. ⚡ Full access: commands and git push.</Text>
               <Button key="bypass" plain label={`${view.bypassAll ? '☑' : '☐'} Full access in every chat (bypass all permissions)`} onPress={() => act.bypassAll()} />
               <Button key="connectors" plain label={`${settings.connectors ? '☑' : '☐'} Let the tool use my Claude connectors (asks every time)`} onPress={() => act.connectors()} />
             </Box>
