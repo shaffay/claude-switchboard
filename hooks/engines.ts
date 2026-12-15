@@ -47,7 +47,7 @@ export const command = (
       launch.bin,
       '--no-auto-update',
       '--output-format',
-      'json',
+      'streaming-json',
       '--permission-mode',
       full ? 'bypassPermissions' : readOnly ? 'plan' : 'acceptEdits',
       ...(readOnly ? ['--deny', 'Edit', '--deny', 'Write', '--deny', 'Bash'] : []),
@@ -64,7 +64,7 @@ export const command = (
     return [
       launch.bin,
       '--output-format',
-      'json',
+      'stream-json',
       '--mode',
       readOnly ? 'plan' : 'accept-edits',
       ...(full ? ['--dangerously-skip-permissions'] : []),
@@ -115,8 +115,8 @@ const parseCodex = (stdout: string): Reply => {
     .flatMap(line => { const value = json(line); return value ? [value] : [] })
   const id = events.map(e => str(e.thread_id)).find(Boolean) ?? null
   const answers = events.flatMap(e => {
-    const item = e.item as { type?: string; text?: string } | undefined
-    return e.type === 'item.completed' && item?.type === 'agent_message' ? [item.text ?? ''] : []
+    const item = e.item as { type?: string; text?: string; phase?: string } | undefined
+    return e.type === 'item.completed' && item?.type === 'agent_message' && item.phase !== 'commentary' ? [item.text ?? ''] : []
   })
   const spent = events.reduce((sum, e) => {
     const usage = (e.type === 'turn.completed' ? e.usage : null) as Record<string, unknown> | null
@@ -129,9 +129,11 @@ const parseCodex = (stdout: string): Reply => {
     : { id, text: failure ?? '', isError: true, spent }
 }
 
-// Grok and Antigravity print one JSON object; other lines may precede it.
-const parseObject = (stdout: string): Reply => {
-  const data = json(stdout.slice(stdout.indexOf('{')))
+const events = (stdout: string): Record<string, unknown>[] =>
+  stdout.split('\n').flatMap(line => { const value = json(line); return value ? [value] : [] })
+
+// Grok and Antigravity end with one record of the whole turn; Grok's text comes in pieces before it.
+const fromData = (data: Record<string, unknown> | null): Reply => {
   const id = str(data?.sessionId) ?? str(data?.conversation_id)
   const text = str(data?.text) ?? str(data?.response) ?? ''
 
@@ -143,8 +145,80 @@ const parseObject = (stdout: string): Reply => {
   const tokens = Math.round(total / Math.max(1, calls)) || undefined
   const spent = num(usage.total_tokens) || num(usage.input_tokens) + num(usage.output_tokens)
 
-  return { id, text: text.trim(), isError: !text, spent, ...(tokens ? { tokens } : {}) }
+  return { id, text: text.trim(), isError: !text.trim(), spent, ...(tokens ? { tokens } : {}) }
+}
+
+const parseGrok = (stdout: string): Reply => {
+  const all = events(stdout)
+  const end = all.find(one => one.type === 'end')
+  if (!end) return fromData(json(stdout.slice(stdout.indexOf('{'))))
+  const text = all.flatMap(one => (one.type === 'text' ? [str(one.data) ?? ''] : [])).join('')
+
+  return fromData({ ...end, text })
+}
+
+const parseAgy = (stdout: string): Reply => {
+  const result = events(stdout).find(one => one.event === 'result')?.result
+  return fromData(result && typeof result === 'object' ? (result as Record<string, unknown>) : json(stdout.slice(stdout.indexOf('{'))))
 }
 
 export const parse = (engine: Engine, stdout: string): Reply =>
-  engine === 'codex' ? parseCodex(stdout) : parseObject(stdout)
+  engine === 'codex' ? parseCodex(stdout) : engine === 'grok' ? parseGrok(stdout) : parseAgy(stdout)
+
+// What a tool is doing right now, read from one line of its live output.
+export type Step = { kind: 'think' | 'tool' | 'write'; text: string }
+
+const clip = (text: string, size = 110) => (text.length > size ? `${text.slice(0, size - 1)}…` : text)
+const plain = (command: string) => clip(command.replace(/^\/bin\/(?:z|ba)?sh -\w*c\s+/, '').replace(/^(['"])(.*)\1$/s, '$2').replace(/\s+/g, ' ').trim())
+
+const VERB: [RegExp, string][] = [
+  [/terminal|command|^exec$|bash|shell/i, 'Running'],
+  [/read|view|open/i, 'Reading'],
+  [/write|edit|replace|patch|create/i, 'Editing'],
+  [/grep|search|find/i, 'Searching'],
+  [/list|ls/i, 'Listing'],
+]
+const doing = (tool: string, target: string) => {
+  const verb = VERB.find(([pattern]) => pattern.test(tool))?.[1] ?? `Using ${tool}`
+  if (verb === 'Running') {
+    const parts = plain(target).split(' ')
+    const names = parts[0] === 'git' ? parts.slice(0, 2) : parts.slice(0, 1)
+    return names.every(name => /^[a-zA-Z][a-zA-Z0-9_.-]*$/.test(name)) ? `Running \`${names.join(' ')}\`` : 'Running a command'
+  }
+  return target ? `${verb} \`${plain(target)}\`` : verb
+}
+const firstText = (input: unknown): string => {
+  if (!input || typeof input !== 'object') return ''
+  const entry = Object.entries(input).find(([key]) => /^(command(line)?|cmd|path|file_?path|targetfile|absolutepath|directory)$/i.test(key))
+  return str(entry?.[1]) ?? ''
+}
+
+export const liveStep = (engine: Engine, line: string): Step | null => {
+  const e = json(line)
+  if (!e) return null
+
+  if (engine === 'codex') {
+    const item = e.item as { type?: string; command?: string; text?: string; phase?: string; tool?: string; server?: string } | undefined
+    if (e.type === 'item.started' && item?.type === 'command_execution') return { kind: 'tool', text: doing('command', item.command ?? '') }
+    if (e.type === 'item.started' && (item?.type === 'file_change' || item?.type === 'patch')) return { kind: 'tool', text: 'Editing files' }
+    if (e.type === 'item.started' && item?.type === 'mcp_tool_call') return { kind: 'tool', text: `Using ${item.server ?? 'a connector'} ${item.tool ?? ''}`.trim() }
+    if (e.type === 'item.started' && item?.type === 'web_search') return { kind: 'tool', text: 'Searching the web' }
+    if (e.type === 'item.started' && item?.type === 'reasoning') return { kind: 'think', text: 'Thinking' }
+    if (e.type === 'item.completed' && item?.type === 'agent_message' && item.phase === 'commentary') return { kind: 'think', text: clip(item.text ?? '', 160) }
+    return null
+  }
+
+  if (engine === 'grok') {
+    if (e.type === 'thought') return { kind: 'think', text: 'Thinking' }
+    if (e.type === 'tool_call') return { kind: 'tool', text: doing(str(e.toolName) ?? str(e.title) ?? 'a tool', firstText(e.rawInput)) }
+    if (e.type === 'text') return { kind: 'write', text: 'Writing the answer' }
+    return null
+  }
+
+  const step = e.step_update as { state?: string; step_type?: string; tool_name?: string; tool_info?: { parameters?: unknown }; text_delta?: string } | undefined
+  if (e.event !== 'step_update' || step?.state !== 'ACTIVE') return null
+  if (step.step_type === 'tool') return { kind: 'tool', text: doing(step.tool_name ?? 'a tool', firstText(step.tool_info?.parameters)) }
+  if (step.step_type === 'agent_response' && step.text_delta) return { kind: 'write', text: 'Writing the answer' }
+
+  return null
+}

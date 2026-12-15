@@ -58,6 +58,7 @@ export type BarView = {
   now: number
   open: string[]
   busy: string | null
+  hidden: boolean
   confirmFull: 'chat' | 'all' | null
   blocked: boolean
   bypassAll: boolean
@@ -78,6 +79,7 @@ export type BarActions = {
   restart: (engine: Engine) => void
   refresh: () => void
   toggle: (panel: string) => void
+  hide: (isHidden: boolean) => void
 }
 
 type Gauge = { key: string; label: string; percent: number | null; text: string }
@@ -179,6 +181,17 @@ export async function bar($: EngineInterface, e: RenderInput, view: BarView, act
       : target === 'auto'
         ? 'best tool for each message'
         : `${pick.model ?? 'default model'}${pick.effort ? ` · ${pick.effort}` : ''}`
+  // Folded down: one thin row with an arrow in the middle, and the work in progress.
+  if (view.hidden) {
+    return (
+      <Box flexDirection="row" alignItems="center" justifyContent="center" gap="sm" width="100%">
+        <Box width="40%" alignItems="flex-end"><Text size="caption" dimColor>Switchboard · {title}</Text></Box>
+        <Button key="show" plain label="⌃ Show" onPress={() => act.hide(false)} />
+        <Box width="40%">{busy ? <Text color="warning" size="caption">● {busy}</Text> : null}</Box>
+      </Box>
+    )
+  }
+
   const everyone: { name: string; rows: Limit[] }[] = [
     { name: 'Claude', rows: view.claude.limits },
     ...ENGINES.map(one => ({ name: LABEL[one], rows: limits[one] })),
@@ -234,6 +247,7 @@ export async function bar($: EngineInterface, e: RenderInput, view: BarView, act
             <Button key={`panel-${panel.key}`} plain label={`${isOpen(panel.key) ? '▾' : '▸'} ${panel.label}`} dimColor={!isOpen(panel.key)} onPress={() => act.toggle(panel.key)} />
           ))}
           <Button key="refresh" plain label="↻" onPress={() => act.refresh()} />
+          <Button key="hide" plain label="⌄" onPress={() => act.hide(true)} />
         </Box>
       </Box>
 

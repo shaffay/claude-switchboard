@@ -5,7 +5,8 @@ import type { Access, ChatSettings, Engine, Ids, Meter, Pick, Spend, Target, Tea
 import { bar } from './bar'
 import { codexMeter, loadCatalog, NO_CATALOG, NO_METER } from './catalog'
 import { MAX_CALLS, instructions, request, serve } from './connectors'
-import { ENGINES, LABEL, command, parse } from './engines'
+import { ENGINES, LABEL, command, liveStep, parse } from './engines'
+import type { Step } from './engines'
 import { held, reserve, week } from './guard'
 import { loadIcons } from './icons'
 import { NO_LIMITS, readLimits, used } from './limits'
@@ -40,6 +41,7 @@ const limits = atom({ plugin: 'switchboard', key: 'limits' } as const, NO_LIMITS
 const tools = atom({ plugin: 'switchboard', key: 'tools' } as const, NO_TOOLS)
 const icons = atom({ plugin: 'switchboard', key: 'icons' } as const, {})
 const busy = atom({ plugin: 'switchboard', key: 'busy' } as const, null)
+const hidden = atom({ plugin: 'switchboard', key: 'hidden' } as const, false)
 const exempt = atom({ plugin: 'switchboard', key: 'exempt' } as const, false)
 const confirmFull = atom({ plugin: 'switchboard', key: 'confirmFull' } as const, null)
 const blocked = atom({ plugin: 'switchboard', key: 'blocked' } as const, false)
@@ -145,7 +147,47 @@ const toolsNow = async ($: EngineInterface) => {
   return found
 }
 
-type SendOptions = { access: Access; effort?: string; fresh?: boolean; extra?: string[] }
+type SendOptions = { access: Access; effort?: string; fresh?: boolean; extra?: string[]; onStep?: (line: string) => void }
+
+// One piece of a reply: the answer itself, or a line of what the tool is doing meanwhile.
+type Piece = { kind: 'text' | 'think'; text: string }
+
+// Lines of progress from tools that are working, handed to the chat while they do.
+const makeFeed = () => {
+  const lines: string[] = []
+  let wake: (() => void) | null = null
+
+  return {
+    push: (line: string) => {
+      lines.push(line)
+      wake?.()
+    },
+    // Hands out progress lines until the work is done, then gives its result.
+    follow: async function* follow<T>(work: Promise<T>): AsyncGenerator<Piece, T> {
+      let isDone = false
+      let value: T | undefined
+      let failure: unknown
+      void work.then(
+        found => { value = found; isDone = true; wake?.() },
+        error => { failure = error; isDone = true; wake?.() },
+      )
+      for (;;) {
+        for (let line = lines.shift(); line !== undefined; line = lines.shift()) yield { kind: 'think', text: `${line}\n` }
+        if (isDone) break
+        await new Promise<void>(resolve => { wake = resolve })
+      }
+      wake = null
+      if (failure !== undefined) throw failure
+
+      return value as T
+    },
+  }
+}
+
+const clock = (ms: number) => {
+  const seconds = Math.max(0, Math.round(ms / 1000))
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
+}
 
 // One call to one tool. A fresh call is a one-off and leaves the conversation as it was.
 const send = async ($: EngineInterface, engine: Engine, prompt: string, options: SendOptions) => {
@@ -159,15 +201,42 @@ const send = async ($: EngineInterface, engine: Engine, prompt: string, options:
   const argv = command(engine, prompt, id, options.access, { model: pick.model, effort: pick.effort ?? options.effort ?? null }, { bin, project: await project($), extra: options.extra ?? [] })
   let stdout = ''
   let stderr = ''
+  let unread = ''
+  let latest = 'Starting'
+  let lastLine = ''
+  const began = await $.clock.now()
+  const show = async () => setBusy($, `${LABEL[engine]} · ${latest.length > 32 ? latest.slice(0, 31) + "…" : latest} · ${clock((await $.clock.now()) - began)}`)
+  const note = (step: Step) => {
+    if (step.text === latest) return
+    latest = step.text
+    const line = `${LABEL[engine]}: ${step.text}`
+    if (line !== lastLine) options.onStep?.(line)
+    lastLine = line
+    void show()
+  }
+  options.onStep?.(`${LABEL[engine]}: started`)
+  // The clock in the bar keeps counting even while a tool prints nothing.
+  const tick = $.clock.every(1000, () => void show())
+  void show()
 
   try {
     for await (const chunk of $.process.spawn({ argv })) {
-      if (chunk.stream === 'stdout') stdout += chunk.text
-      else stderr = (stderr + chunk.text).slice(-2000)
+      if (chunk.stream === 'stdout') {
+        stdout += chunk.text
+        unread += chunk.text
+        const lines = unread.split('\n')
+        unread = lines.pop() ?? ''
+        for (const line of lines) {
+          const step = liveStep(engine, line)
+          if (step) note(step)
+        }
+      } else stderr = (stderr + chunk.text).slice(-2000)
     }
   } catch (error) {
+    tick.cancel()
     return { isError: true, text: `**${LABEL[engine]} could not run:** ${String(error)}` }
   }
+  tick.cancel()
 
   const reply = parse(engine, stdout)
   await addSpend($, engine, reply.spent, before)
@@ -189,13 +258,13 @@ const send = async ($: EngineInterface, engine: Engine, prompt: string, options:
 }
 
 // The conversation turn: carries over what the tool has not seen, and serves connector calls.
-const converse = async ($: EngineInterface, engine: Engine, prompt: string, effort?: string) => {
+const converse = async ($: EngineInterface, engine: Engine, prompt: string, effort?: string, onStep?: (line: string) => void) => {
   const { connectors } = await read($, settings)
   const summary = (await read($, summaries))[engine]
   const isNew = !(await read($, ids))[engine] || (await read($, last)) !== engine
   const earlier = summary ? `Summary of our earlier conversation:\n${summary}\n\n` : isNew ? await digest($, prompt) : ''
   const extra = connectors ? await instructions($) : []
-  const options = { access: await accessOf($, engine), extra, ...(effort ? { effort } : {}) }
+  const options = { access: await accessOf($, engine), extra, ...(effort ? { effort } : {}), ...(onStep ? { onStep } : {}) }
   // An existing conversation has had its briefing, so it hears of connectors here.
   const hint = extra.length && (await read($, ids))[engine] ? `\n\n(${extra.join(' ')})` : ''
 
@@ -299,15 +368,20 @@ const others = async ($: EngineInterface, engine: Engine) => {
 }
 
 // The whole reply to one message, handed over piece by piece as each step ends.
-async function* answer($: EngineInterface, target: Engine | 'auto', prompt: string) {
+async function* answer($: EngineInterface, target: Engine | 'auto', prompt: string): AsyncGenerator<Piece> {
   const { team, compactAt } = await read($, settings)
+  const feed = makeFeed()
+  const text = (value: string): Piece => ({ kind: 'text', text: value })
   try {
     if (team === 'council') {
       await setBusy($, 'Asking every tool…')
       const earlier = await digest($, prompt)
       const ready = await toolsNow($)
-      const running = ENGINES.filter(engine => ready[engine]).map(engine => ({ engine, reply: send($, engine, earlier + prompt, { access: 'read', fresh: true }) }))
-      for (const one of running) yield `### ${LABEL[one.engine]}\n${(await one.reply).text}\n\n`
+      const running = ENGINES.filter(engine => ready[engine]).map(engine => ({ engine, reply: send($, engine, earlier + prompt, { access: 'read', fresh: true, onStep: feed.push }) }))
+      for (const one of running) {
+        const reply = yield* feed.follow(one.reply)
+        yield text(`### ${LABEL[one.engine]}\n${reply.text}\n\n`)
+      }
       return
     }
 
@@ -317,39 +391,35 @@ async function* answer($: EngineInterface, target: Engine | 'auto', prompt: stri
       const chosen = route(prompt, await read($, limits), await read($, last), await toolsNow($))
       engine = chosen.engine
       effort = chosen.effort
-      yield `_Auto → ${LABEL[engine]}: ${chosen.why}._\n\n`
+      yield text(`_Auto → ${LABEL[engine]}: ${chosen.why}._\n\n`)
     } else engine = target
 
     const held = (await read($, meters))[engine].tokens
     if (compactAt && held && held >= compactAt) {
       await setBusy($, `Compacting ${LABEL[engine]} first…`)
-      yield `_${await shrink($, engine)}_\n\n`
+      yield text(`_${await shrink($, engine)}_\n\n`)
     }
 
     const [second] = await others($, engine)
     let task = prompt
     if (team === 'team' && second) {
-      await setBusy($, `${LABEL[second]} is planning…`)
-      const plan = await send($, second, `${await digest($, prompt)}Plan this task in short numbered steps. Name the files and the risks. Do not do it.\n\n${prompt}`, { access: 'read', fresh: true })
+      const plan = yield* feed.follow(send($, second, `${await digest($, prompt)}Plan this task in short numbered steps. Name the files and the risks. Do not do it.\n\n${prompt}`, { access: 'read', fresh: true, onStep: feed.push }))
       if (!plan.isError) {
         task = `${prompt}\n\nA plan from another assistant (check it, do not trust it blindly):\n${plan.text}`
-        yield `### Plan by ${LABEL[second]}\n${plan.text}\n\n### ${LABEL[engine]}\n`
+        yield text(`### Plan by ${LABEL[second]}\n${plan.text}\n\n### ${LABEL[engine]}\n`)
       }
     }
 
-    await setBusy($, `${LABEL[engine]} is working…`)
-    const first = await converse($, engine, task, effort)
-    yield first.text
+    const first = yield* feed.follow(converse($, engine, task, effort, feed.push))
+    yield text(first.text)
     if (first.isError || team === 'solo' || !second) return
 
-    await setBusy($, `${LABEL[second]} is reviewing…`)
-    const review = await send($, second, `Another assistant was asked:\n${prompt}\n\nIt answered:\n${first.text}\n\nCheck that answer and, if files changed, the changes (git diff). Report real problems only. If there are none, reply with exactly LGTM.`, { access: 'read', fresh: true })
-    yield `\n\n### Review by ${LABEL[second]}\n${review.text}`
+    const review = yield* feed.follow(send($, second, `Another assistant was asked:\n${prompt}\n\nIt answered:\n${first.text}\n\nCheck that answer and, if files changed, the changes (git diff). Report real problems only. If there are none, reply with exactly LGTM.`, { access: 'read', fresh: true, onStep: feed.push }))
+    yield text(`\n\n### Review by ${LABEL[second]}\n${review.text}`)
     if (review.isError || /^\W*LGTM\W*$/i.test(review.text) || (await accessOf($, engine)) === 'read') return
 
-    await setBusy($, `${LABEL[engine]} is fixing what the review found…`)
-    const fixed = await converse($, engine, `A reviewer reported:\n${review.text}\n\nFix what is valid. Say what you rejected and why.`, effort)
-    yield `\n\n### After review\n${fixed.text}`
+    const fixed = yield* feed.follow(converse($, engine, `A reviewer reported:\n${review.text}\n\nFix what is valid. Say what you rejected and why.`, effort, feed.push))
+    yield text(`\n\n### After review\n${fixed.text}`)
   } finally {
     await setBusy($, null)
     $.clock.after(0, () => void refreshLimits($, true))
@@ -376,6 +446,8 @@ export const register: Register = on => {
     }
     const opened = await linked($)
     if (opened) await saveBound($, opened)
+    // A new chat starts folded down if the last one was left that way.
+    if ((await $.store.get('hidden')) === true) await $.state.set({ plugin: 'switchboard', key: 'hidden' } as const, true)
     $.clock.after(0, () => void refreshAll($, false))
 
     return next(e)
@@ -487,9 +559,18 @@ export const register: Register = on => {
       said = 'Nothing to send.'
       yield { kind: 'text' as const, index: 0, text: said }
     } else {
+      // Each run of progress lines, and each run of answer text, is a block of its own, in order.
+      let block = -1
+      let kind: Piece['kind'] | null = null
       for await (const piece of answer($, target, text)) {
-        said += piece
-        yield { kind: 'text' as const, index: 0, text: piece }
+        if (piece.kind !== kind) {
+          kind = piece.kind
+          block += 1
+        }
+        if (piece.kind === 'text') said += piece.text
+        yield piece.kind === 'think'
+          ? { kind: 'thinking' as const, index: block, text: piece.text }
+          : { kind: 'text' as const, index: block, text: piece.text }
       }
     }
     yield { kind: 'stop' as const, stopReason: 'end_turn' as const, usage: null }
@@ -533,6 +614,7 @@ export const register: Register = on => {
       now: await $.clock.now(),
       open: await read($, open),
       busy: await read($, busy),
+      hidden: await read($, hidden),
       confirmFull: await read($, confirmFull),
       blocked: await read($, blocked),
       bypassAll: await isBypassAll($),
@@ -558,6 +640,10 @@ export const register: Register = on => {
       compact: engine => $.clock.after(0, () => void compact($, engine).then(note => $.ui.toast(note))),
       restart: engine => void restart($, engine),
       refresh: () => $.clock.after(0, () => void refreshAll($, true)),
+      hide: isHidden => {
+        void $.store.set('hidden', isHidden)
+        void $.state.set({ plugin: 'switchboard', key: 'hidden' } as const, isHidden)
+      },
       toggle: panel =>
         void read($, open).then(was => {
           // One panel at a time keeps the bar short.

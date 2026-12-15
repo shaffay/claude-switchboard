@@ -39,6 +39,8 @@ declare module 'claude-code' {
       tools: Tools
       icons: Record<string, string>
       busy: string | null
+      // The bar is folded down to one thin row; kept for every chat.
+      hidden: boolean
       exempt: boolean
       // Asking before Full access: for this chat only, or for every chat.
       confirmFull: 'chat' | 'all' | null

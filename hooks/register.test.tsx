@@ -2,7 +2,8 @@ import { expect, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
 const STEP = { index: 0, model: 'claude', messageCount: 1 }
-let lastArgv: string[] = []
+let lastArgv: readonly string[] = []
+let pieces: string[] | null = null
 let storeValues: Record<string, unknown> = {}
 const TOOLS = { paths: { codex: '/home/test/.local/bin/codex', grok: '/home/test/.local/bin/grok', antigravity: null } }
 
@@ -11,6 +12,7 @@ const stand = (on: Parameters<TestBody>[1], seen: string[], history: string[] = 
     value: { startedAt: 0, context: { window: 200000, tokens: 40000 }, rateLimits: [{ kind: 'seven_day', percentUsed: weekUsed }, { kind: 'five_hour', percentUsed: 12 }] },
   }))
   storeValues = {}
+  pieces = null
   on('store.get', (_, e) => ({ value: e.key === 'tools' ? tools : storeValues[e.key] }))
   on('store.set', () => ({ value: undefined }))
   on('clock.now', () => ({ value: 1_000_000 }))
@@ -29,6 +31,10 @@ const stand = (on: Parameters<TestBody>[1], seen: string[], history: string[] = 
   on('process.spawn', async function* (_, e) {
     seen.push(e.argv[0] ?? '')
     lastArgv = e.argv
+    if (pieces) {
+      for (const text of pieces) yield { stream: 'stdout', text }
+      return { value: { code: 0, signal: null } }
+    }
     yield { stream: 'stdout', text: reply ?? '{"text":"hello from grok","sessionId":"s1","usage":{"input_tokens":10,"output_tokens":2}}' }
     return { value: { code: 0, signal: null } }
   })
@@ -192,5 +198,40 @@ test('the detail panels open and close from their toggles', async ($, on) => {
   expect((await ui.find({ type: 'Box', key: 'd-tools' })) !== undefined).toBe(true)
   await ui.press({ key: 'panel-tools' })
   expect((await ui.find({ type: 'Box', key: 'details' })) === undefined).toBe(true)
+  await ui.unmount()
+})
+
+test('while a tool works, the chat shows what it is doing', async ($, on) => {
+  stand(on, [])
+  held(on, { bound: 'codex' })
+  pieces = [
+    '{"type":"thread.started","thread_id":"t1"}\n{"type":"item.started","item":{"type":"command_execution","command":"ls"}}\n',
+    '{"type":"item.completed","item":{"type":"agent_message","phase":"commentary","text":"Checking files"}}\n',
+    '{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":"all done"}}\n{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":1}}\n',
+  ]
+
+  await $.turn.start({ turnId: 'p1', text: 'list the files' })
+  const stream = $.turn.step({ ...STEP, turnId: 'p1' })
+  const kinds: string[] = []
+  const said: string[] = []
+  let piece = await stream.next()
+  while (!piece.done) {
+    kinds.push(piece.value.kind)
+    if (piece.value.kind === 'thinking') said.push(piece.value.text)
+    piece = await stream.next()
+  }
+  expect(kinds).toContain('thinking')
+  expect(said.join('')).toContain('Running `ls`')
+  expect(piece.value.answer).toBe('all done')
+})
+
+test('the bar folds down to one row and comes back from the arrow', async ($, on) => {
+  stand(on, [])
+
+  const ui = await mount($)
+  await ui.press({ key: 'hide' })
+  expect((await ui.find({ type: 'Button', key: 'to-codex' })) === undefined).toBe(true)
+  await ui.press({ key: 'show' })
+  expect((await ui.find({ type: 'Button', key: 'to-codex' })) !== undefined).toBe(true)
   await ui.unmount()
 })
