@@ -1,7 +1,7 @@
 import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
 
 import type { Access, ChatSettings, Engine, Limit, Limits, Meter, Pick, Spend, Target, Team, Tools } from '../types'
-import { logo, ring } from './gauge'
+import { lineIcon, logo, ring } from './gauge'
 import type { Mark } from './gauge'
 import { longest, shortest } from './limits'
 import { PANELS, panel } from './popup'
@@ -46,6 +46,8 @@ export type BarView = {
   modelCount: Record<Engine, number>
   settings: ChatSettings
   limits: Limits
+  // Tokens through Switchboard since Monday, in every chat.
+  weekly: Record<Engine, number>
   tools: Tools
   icons: Record<string, string>
   spend: Record<Engine, Spend>
@@ -196,8 +198,12 @@ export async function bar($: EngineInterface, e: RenderInput, view: BarView, act
 
         <Box key="chips" flexDirection="row" alignItems="center" gap="xs">
           {busy ? <Text color="warning">● {busy}</Text> : null}
-          <Button key="refresh" plain label="↻" onPress={() => act.refresh()} />
-          <Button key="hide" plain label="⌄" onPress={() => act.hide(true)} />
+          <Button key="refresh" plain label="Refresh" onPress={() => act.refresh()}>
+            {Svg ? <Svg source={lineIcon('refresh', 16)} alt="Refresh" width={16} height={16} /> : '↻'}
+          </Button>
+          <Button key="hide" plain label="Hide" onPress={() => act.hide(true)}>
+            {Svg ? <Svg source={lineIcon('down', 16)} alt="Hide" width={16} height={16} /> : '⌄'}
+          </Button>
         </Box>
       </Box>
 
@@ -266,9 +272,12 @@ export async function bar($: EngineInterface, e: RenderInput, view: BarView, act
             <Button
               key={`panel-${one.key}`}
               variant={isOpen(one.key) ? 'primary' : 'secondary'}
-              label={`${one.label} ${isOpen(one.key) ? '⌄' : '⌃'}`}
+              label={one.label}
               onPress={() => act.toggle(one.key)}
-            />
+            >
+              {one.label}
+              {Svg ? <Svg source={lineIcon(isOpen(one.key) ? 'down' : 'up')} alt="" width={14} height={14} /> : null}
+            </Button>
           </Box>
         ))}
       </Box>

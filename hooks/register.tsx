@@ -10,7 +10,7 @@ import { ENGINES, LABEL, command, liveStep, parse } from './engines'
 import type { Step } from './engines'
 import { held, reserve, week } from './guard'
 import { loadIcons } from './icons'
-import { NO_LIMITS, readLimits, used } from './limits'
+import { addWeekly, NO_LIMITS, NO_WEEKLY, readLimits, readWeekly, used } from './limits'
 import { popup } from './popup'
 import { digest, project } from './project'
 import { route } from './router'
@@ -27,7 +27,7 @@ const NO_SETTINGS: ChatSettings = {
   access: { antigravity: 'read', codex: 'read', grok: 'read' },
   team: 'solo',
   compactAt: 0,
-  connectors: false,
+  autoConnectors: false,
 }
 
 const ids = atom({ plugin: 'switchboard', key: 'ids' } as const, NO_IDS)
@@ -40,6 +40,7 @@ const spend = atom({ plugin: 'switchboard', key: 'spend' } as const, NO_SPEND)
 const settings = atom({ plugin: 'switchboard', key: 'settings' } as const, NO_SETTINGS)
 const catalog = atom({ plugin: 'switchboard', key: 'catalog' } as const, NO_CATALOG)
 const limits = atom({ plugin: 'switchboard', key: 'limits' } as const, NO_LIMITS)
+const weekly = atom({ plugin: 'switchboard', key: 'weekly' } as const, NO_WEEKLY)
 const tools = atom({ plugin: 'switchboard', key: 'tools' } as const, NO_TOOLS)
 const icons = atom({ plugin: 'switchboard', key: 'icons' } as const, {})
 const busy = atom({ plugin: 'switchboard', key: 'busy' } as const, null)
@@ -138,6 +139,7 @@ const addSpend = async ($: EngineInterface, engine: Engine, spent: number, befor
   const one = all[engine]
   const base = one.base ?? (before?.length ? before : null)
   await $.state.set({ plugin: 'switchboard', key: 'spend' } as const, { ...all, [engine]: { tokens: one.tokens + spent, turns: one.turns + 1, base } }, { lasts: 'transcript' })
+  await $.state.set({ plugin: 'switchboard', key: 'weekly' } as const, await addWeekly($, engine, spent))
 }
 
 const toolsNow = async ($: EngineInterface) => {
@@ -261,7 +263,7 @@ const send = async ($: EngineInterface, engine: Engine, prompt: string, options:
 
 // The conversation turn: carries over what the tool has not seen, and serves connector calls.
 const converse = async ($: EngineInterface, engine: Engine, prompt: string, effort?: string, onStep?: (line: string) => void) => {
-  const { connectors } = await read($, settings)
+  const { autoConnectors: connectors } = await read($, settings)
   const summary = (await read($, summaries))[engine]
   const isNew = !(await read($, ids))[engine] || (await read($, last)) !== engine
   const earlier = summary ? `Summary of our earlier conversation:\n${summary}\n\n` : isNew ? await digest($, prompt) : ''
@@ -275,7 +277,9 @@ const converse = async ($: EngineInterface, engine: Engine, prompt: string, effo
     const wanted = request(reply.text)
     if (!wanted) break
     await setBusy($, `${LABEL[engine]} is using ${wanted.server}…`)
-    reply = await send($, engine, await serve($, LABEL[engine], wanted), options)
+    // Nothing asks before the call, so the chat shows that it was made.
+    onStep?.(`${LABEL[engine]}: used ${wanted.server}${wanted.tool ? ` › ${wanted.tool}` : ''}`)
+    reply = await send($, engine, await serve($, wanted), options)
   }
   if (!reply.isError) {
     if (summary) await saveSummary($, engine, null)
@@ -317,6 +321,7 @@ const restart = async ($: EngineInterface, engine: Engine) => {
 const refreshLimits = async ($: EngineInterface, force: boolean) => {
   const found = await readLimits($, await toolsNow($), force)
   await $.state.set({ plugin: 'switchboard', key: 'limits' } as const, found)
+  await $.state.set({ plugin: 'switchboard', key: 'weekly' } as const, await readWeekly($))
 }
 
 // Finds the tools again, their models and their app icons.
@@ -458,6 +463,7 @@ async function viewOf($: EngineInterface): Promise<BarView> {
     modelCount: { antigravity: all.antigravity.length, codex: all.codex.length, grok: all.grok.length },
     settings: await read($, settings),
     limits: await read($, limits),
+    weekly: (await read($, weekly)).tokens,
     tools: await read($, tools),
     icons: await read($, icons),
     spend: await read($, spend),
@@ -479,7 +485,7 @@ const toggleBypass = async ($: EngineInterface) => {
 
 const toggleConnectors = async ($: EngineInterface) => {
   const was = await read($, settings)
-  await saveSettings($, { connectors: !was.connectors })
+  await saveSettings($, { autoConnectors: !was.autoConnectors })
 }
 
 export const register: Register = on => {

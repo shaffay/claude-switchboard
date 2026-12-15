@@ -2,7 +2,7 @@ import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
 
 import type { Limit } from '../types'
 import type { BarActions, BarView } from './bar'
-import { GREEN, meterLine, toneColor } from './gauge'
+import { BLUE, GREEN, meterLine, toneColor } from './gauge'
 import { longest } from './limits'
 import { ENGINES, LABEL } from './tools'
 
@@ -46,7 +46,7 @@ const limitRows = (view: BarView): Row[] => {
   return [
     ...rows('Claude', view.claude.limits, 'no reading yet'),
     ...ENGINES.flatMap(one =>
-      rows(LABEL[one], view.limits[one], !view.tools[one] ? 'not installed' : view.limits.at ? 'does not share its limit' : 'reading…')),
+      rows(LABEL[one], view.limits[one], !view.tools[one] ? 'not installed' : view.limits.at ? `${kilo(view.weekly[one])} tokens this week · shares no limit yet` : 'reading…')),
   ]
 }
 
@@ -71,7 +71,7 @@ const chatRows = (view: BarView): Row[] => {
         kind: `${one.turns} ${one.turns === 1 ? 'message' : 'messages'}`,
         percent: Math.round((100 * one.tokens) / most),
         note: moved ? `${kilo(one.tokens)} · ${moved}` : `${kilo(one.tokens)} tokens`,
-        color: '#4C8DFF',
+        color: BLUE,
       }
     }),
   ]
@@ -140,11 +140,11 @@ export function panel($: EngineInterface, e: RenderInput, view: BarView, key: st
 }
 
 const BYPASS = { label: 'Full access in every chat', note: 'tools run any command without asking' }
-const CONNECTORS = { label: 'Use my Claude connectors', note: 'asks you every time' }
+const CONNECTORS = { label: 'Use my Claude connectors', note: 'in this chat, without asking: can send, post and delete' }
 
 function options(table: any, view: BarView, act?: BarActions): RenderElement {
   const { Box, Text, Button, Client } = table
-  const isOn = { bypass: view.bypassAll, connectors: view.settings.connectors }
+  const isOn = { bypass: view.bypassAll, connectors: view.settings.autoConnectors }
   return (
     <Box key="switches" flexDirection="column" width="100%" gap={1}>
       {act ? (
@@ -158,6 +158,7 @@ function options(table: any, view: BarView, act?: BarActions): RenderElement {
           <Client key="sw-connectors" module="./switch.tsx" width="100%" height={2} props={{ ...CONNECTORS, isOn: isOn.connectors, color: GREEN }} />
         </Box>
       )}
+      <Text key="skills" dimColor>✓ Your Claude skills and plugins are always shared</Text>
       <Box key="levels" flexDirection="column">
         <Text dimColor>Access levels</Text>
         {[['Read only', 'answers, changes nothing', GREY], ['Edit only', 'edits files, runs no commands', '#F5A524'], ['Full access', 'runs commands and git push', '#F0506E']].map(([name, note, color]) => (
@@ -190,12 +191,13 @@ export function popup($: EngineInterface, e: RenderInput, view: BarView, room: {
         right={prompt - width - start}
         width={width}
         borderStyle="round"
-        borderDimColor
+        borderColor={BLUE}
         backgroundColor="inverseText"
-        paddingX={2}
-        paddingY={1}
       >
-        {panel($, e, view, key, width - 6)}
+        {/* A see-through tint over the theme's own background lifts the card off the chat, light or dark. */}
+        <Box key="tint" flexDirection="column" width="100%" backgroundColor={`${BLUE}26`} paddingX={2} paddingY={1}>
+          {panel($, e, view, key, width - 6)}
+        </Box>
       </Box>
     </Box>
   )

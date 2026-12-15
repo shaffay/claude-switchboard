@@ -21,7 +21,7 @@ Switchboard adds a control bar above the prompt in the Claude desktop app and Cl
 - **Ultra modes.** Build + review (a second tool checks the first), Plan + build + review, or Ask all three.
 - **Compact.** One button, or Auto-compact at 50k, 100k, 200k or 400k tokens. The old conversation becomes a short summary that opens a fresh, small one.
 - **A reserve for Claude.** Other chats stop at 95% of your weekly Claude limit so the last 5% stays free for switching. `/reserve 10` changes it, `/reserve off` removes it. It only applies when another tool is installed.
-- **Connectors, if you want them.** Let another tool call the connectors you have in Claude (Gmail, Linear, Drive and so on). You approve every single call.
+- **Connectors, if you want them.** Let another tool call the connectors you have in Claude (Gmail, Linear, Drive and so on). It is off until you turn it on in a chat; after that the calls run without asking.
 - **Works after a restart.** Every chat remembers its tool, model, access and usage.
 
 ## Install
@@ -62,7 +62,7 @@ Switchboard is a Claude Code mod. When a chat is switched, it answers the turn i
 
 - **Access.** Read only is the default. Edit only lets the tool change files but not run commands, so `git push` is refused. Full access (bypass) lets it run any command without asking. It is off until you confirm. `/switch full` and `/switch bypass` do the same from the keyboard.
 - **Privacy.** What you type, and the recent chat when you switch, is sent to the provider of the tool you pick, under that provider's terms.
-- **Claude connectors** run through Claude's own connection. Switchboard asks before each call and never calls one on its own.
+- **Claude connectors** run through Claude's own connection. They are off until you turn the switch on in a chat. From then on the tool's calls run without asking, so it can send, post or delete through them; each call is shown in the chat.
 - Images and attachments are not passed to the other tools. Replies arrive whole, not streamed.
 - On Linux the logos are drawn as plain stand-ins. The Codex limit reader needs Python (`python3`, or `python` on Windows). On Windows only `.exe` installs are found, including the Codex inside the ChatGPT app. Tested on macOS with Codex, Grok Build 2.0 and Antigravity 1.5.
 

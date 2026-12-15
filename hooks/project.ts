@@ -1,12 +1,34 @@
 import type { EngineInterface } from 'claude-code'
 
-import { homeOf } from './tools'
+import { homeOf, isWindows } from './tools'
 
 export type Project = { cwd: string; dirs: string[]; rules: string[]; memory: string | null; skills: string[] }
 
 const MAX_ROWS = 14
 const MAX_ROW = 900
 const MAX_TOTAL = 6000
+
+async function folders($: EngineInterface, path: string): Promise<string[]> {
+  try {
+    return (await $.fs.list(path)).filter(one => one.kind === 'dir').map(one => `${path}/${one.name}`)
+  } catch {
+    return []
+  }
+}
+
+// The Claude app keeps the skills of the person's account in its own data, two folders of ids deep.
+async function appSkills($: EngineInterface, home: string): Promise<string[]> {
+  const bases = (await isWindows($))
+    ? await folders($, `${home}/AppData/Local/Claude-Data`)
+    : [`${home}/Library/Application Support/Claude`]
+  const found: string[] = []
+  for (const base of bases) {
+    for (const one of await folders($, `${base}/local-agent-mode-sessions/skills-plugin`)) {
+      for (const two of await folders($, one)) if (await $.fs.exists(`${two}/skills`)) found.push(`${two}/skills`)
+    }
+  }
+  return found
+}
 
 // The rules, notes and skills this chat already works with, found from where it runs.
 export async function project($: EngineInterface): Promise<Project> {
@@ -17,9 +39,11 @@ export async function project($: EngineInterface): Promise<Project> {
   const slug = cwd.replace(/[^A-Za-z0-9]/g, '-')
   const notes = `${home}/.claude/projects/${slug}/memory`
   const memory = home && (await $.fs.exists(`${notes}/MEMORY.md`)) ? notes : null
-  const skills = home
+  const shared = home
     ? (await Promise.all([`${home}/.claude/skills`, `${home}/.claude/plugins/cache`].map(async dir => ((await $.fs.exists(dir)) ? [dir] : [])))).flat()
     : []
+
+  const skills = home ? [...shared, ...(await appSkills($, home))] : []
 
   return { cwd, dirs: [...new Set(found.map(file => file.dir))], rules, memory, skills }
 }

@@ -60,7 +60,7 @@ export const command = (
   }
 
   if (engine === 'antigravity') {
-    const dirs = [...new Set([launch.project.cwd, ...launch.project.dirs, ...(launch.project.memory ? [launch.project.memory] : [])])]
+    const dirs = [...new Set([launch.project.cwd, ...launch.project.dirs, ...(launch.project.memory ? [launch.project.memory] : []), ...launch.project.skills])]
     return [
       launch.bin,
       '--output-format',

@@ -15,11 +15,13 @@ export type Limits = Record<Engine, Limit[]> & { at: number }
 export type Tools = Record<Engine, string | null>
 // What this chat has used of one tool, and that tool's limits when it first did.
 export type Spend = { tokens: number; turns: number; base: Limit[] | null }
+export type Weekly = { week: number; tokens: Record<Engine, number> }
 export type ChatSettings = {
   access: Record<Engine, Access>
   team: Team
   compactAt: number
-  connectors: boolean
+  // Connector calls run without asking. (An older `connectors` meant: ask before every call.)
+  autoConnectors: boolean
 }
 
 declare module 'claude-code' {
@@ -36,6 +38,8 @@ declare module 'claude-code' {
       settings: ChatSettings
       catalog: Catalog
       limits: Limits
+      // Tokens each tool has used through Switchboard since Monday, in every chat.
+      weekly: Weekly
       tools: Tools
       icons: Record<string, string>
       busy: string | null

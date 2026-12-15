@@ -1,12 +1,21 @@
 import type { Engine } from '../types'
 
-const BLUE = '#4C8DFF'
+export const BLUE = '#4C8DFF'
 const AMBER = '#F5A524'
 const RED = '#F0506E'
 export const GREEN = '#30A46C'
 const TRACK = '#8a8f9840'
 
 export const toneColor = (percent: number) => (percent >= 92 ? RED : percent >= 75 ? AMBER : BLUE)
+
+// Small line icons for the bar's buttons, in a grey that reads on any button.
+const LINES = {
+  up: '<path d="M4 10l4-4 4 4"/>',
+  down: '<path d="M4 6l4 4 4-4"/>',
+  refresh: '<path d="M13 8a5 5 0 1 1-1.5-3.6"/><path d="M13 2.5v2.8h-2.8"/>',
+}
+export const lineIcon = (name: keyof typeof LINES, size = 14): string =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="#8f949e" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${LINES[name]}</svg>`
 
 // A thin bar in characters, for places that draw no pictures.
 export const meterLine = (percent: number, columns: number) => {

@@ -1,9 +1,10 @@
 import type { EngineInterface } from 'claude-code'
 
-import type { Engine, Limit, Limits, Tools } from '../types'
+import type { Engine, Limit, Limits, Tools, Weekly } from '../types'
 import { isWindows } from './tools'
 
 export const NO_LIMITS: Limits = { antigravity: [], codex: [], grok: [], at: 0 }
+export const NO_WEEKLY: Weekly = { week: 0, tokens: { antigravity: 0, codex: 0, grok: 0 } }
 const STALE_MS = 5 * 60_000
 
 const percent = (value: number) => Math.round(Math.min(100, Math.max(0, value)))
@@ -30,6 +31,22 @@ export const grokLimits = (text: string): Limit[] => {
   } catch {
     return []
   }
+}
+
+// Switchboard's own count since Monday, for a tool that does not share its limit.
+const weekOf = (now: number) => Math.floor((now / 86_400_000 + 3) / 7)
+
+export async function readWeekly($: EngineInterface): Promise<Weekly> {
+  const week = weekOf(await $.clock.now())
+  const stored = (await $.store.get('weekly')) as Weekly | undefined
+  return stored?.week === week ? stored : { ...NO_WEEKLY, week }
+}
+
+export async function addWeekly($: EngineInterface, engine: Engine, spent: number): Promise<Weekly> {
+  const was = await readWeekly($)
+  const now = { ...was, tokens: { ...was.tokens, [engine]: was.tokens[engine] + spent } }
+  await $.store.set('weekly', now)
+  return now
 }
 
 type Bucket = { window?: string; remaining_fraction?: number; reset_time?: string }

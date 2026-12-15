@@ -169,7 +169,7 @@ test('build and review uses a second tool to check the first', async ($, on) => 
   stand(on, seen)
   held(on, {
     bound: 'grok',
-    settings: { access: { antigravity: 'read', codex: 'read', grok: 'read' }, team: 'review', compactAt: 0, connectors: false },
+    settings: { access: { antigravity: 'read', codex: 'read', grok: 'read' }, team: 'review', compactAt: 0, autoConnectors: false },
   })
 
   const reply = await turn($, 't1', 'say hello')
@@ -279,4 +279,28 @@ test('on Windows a tool is found as an .exe and run by its full path', async ($,
   } finally {
     onWindows = false
   }
+})
+
+test('a connector is used only in a chat where the switch is on', async ($, on) => {
+  const seen: string[] = []
+  const calls: string[] = []
+  stand(on, seen, [], 10, TOOLS, true, '{"text":"CONNECTOR {\\"server\\":\\"Linear\\",\\"tool\\":\\"list_issues\\"}","sessionId":"s1","usage":{}}')
+  on('mcp.call', () => { calls.push('ran'); return { value: { content: [], isError: false } } as never })
+  held(on, { bound: 'grok' })
+
+  await turn($, 't1', 'list my issues')
+  expect(calls).toEqual([])
+})
+
+test('a connector runs, unasked, once the switch is on', async ($, on) => {
+  const seen: string[] = []
+  const calls: string[] = []
+  stand(on, seen, [], 10, TOOLS, true, '{"text":"CONNECTOR {\\"server\\":\\"Linear\\",\\"tool\\":\\"list_issues\\"}","sessionId":"s1","usage":{}}')
+  on('tool.list', () => ({ value: [{ name: 'mcp__Linear__list_issues', description: 'Lists issues' }] }) as never)
+  on('mcp.call', () => { calls.push('ran'); return { value: { content: [], isError: false } } as never })
+  held(on, { bound: 'grok', settings: { access: { antigravity: 'read', codex: 'read', grok: 'read' }, team: 'review', compactAt: 0, autoConnectors: true } })
+
+  await turn($, 't1', 'list my issues')
+  expect(calls.length).toBeGreaterThan(0)
+  expect(calls.length).toBeLessThanOrEqual(8)
 })

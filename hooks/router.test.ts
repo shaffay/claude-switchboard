@@ -29,17 +29,15 @@ test('each tool\'s own limit report is read', () => {
     .toEqual([{ label: 'week', percent: 1 }, { label: 'Claude 5h', percent: 0 }])
 })
 
-test('a connector call runs only when the person allows it', async () => {
+test('a connector call runs without asking', async () => {
   const wanted = request('Let me look.\nCONNECTOR {"server":"Linear","tool":"list_issues","args":{}}')
   expect(wanted?.tool).toBe('list_issues')
 
   const calls: string[] = []
-  const $ = (answer: string) => ({
-    ui: { ask: async () => answer },
+  const $ = {
+    ui: { ask: async () => { calls.push('asked') } },
     mcp: { call: async () => { calls.push('ran'); return { content: [], isError: false } } },
-  }) as never
-  expect(await serve($('Deny'), 'Codex', wanted!)).toContain('denied')
-  expect(calls).toEqual([])
-  await serve($('Allow once'), 'Codex', wanted!)
+  } as never
+  expect(await serve($, wanted!)).toContain('Result')
   expect(calls).toEqual(['ran'])
 })
