@@ -9,7 +9,8 @@ Switchboard adds a control bar above the prompt in the Claude desktop app and Cl
 ## What you get
 
 - **One-click switching.** Logos for Claude, ✦ Auto, Codex, Grok Build and Antigravity. The logos are read from the apps installed on your computer; nothing is bundled.
-- **Ring gauges.** Context, session (5-hour) and week (or month) usage of the selected tool, as hollow rings that turn amber at 75% and red at 92%.
+- **A cockpit bar.** One full-width row: logos, ring gauges and detail toggles; a second row with the pickers and compaction. The gauges show context, session (5-hour) and week (or month) usage of the selected tool, as hollow rings that turn amber at 75% and red at 92%.
+- **Detail toggles.** Press Limits, This chat, Tools or Options to open a panel. Limits fetches fresh figures and shows when each window resets.
 - **Usage of this chat.** How many messages and tokens this chat has used on each tool, and how far that moved the tool's own limit.
 - **Every limit at a glance.** Claude, Codex, Grok Build and Antigravity, read from each tool's own usage report. No tokens or logins are read by the plugin.
 - **Auto.** Picks a tool per message: design work to Antigravity, code work to Codex, quick questions to Grok Build. It skips a tool that is nearly at its limit and any tool that is not installed.

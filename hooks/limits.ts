@@ -6,14 +6,15 @@ export const NO_LIMITS: Limits = { antigravity: [], codex: [], grok: [], at: 0 }
 const STALE_MS = 5 * 60_000
 
 const percent = (value: number) => Math.round(Math.min(100, Math.max(0, value)))
+const at = (when: number | undefined) => (when && Number.isFinite(when) ? { resets: when } : {})
 
 // Codex's own report: the weekly window first, then the 5-hour one.
 export const codexLimits = (text: string): Limit[] => {
   try {
-    const data = JSON.parse(text) as Record<string, { usedPercent?: number; windowDurationMins?: number } | null> | null
+    const data = JSON.parse(text) as Record<string, { usedPercent?: number; windowDurationMins?: number; resetsAt?: number } | null> | null
     return [data?.secondary, data?.primary].flatMap(one => {
       if (!one || typeof one.usedPercent !== 'number') return []
-      return [{ label: (one.windowDurationMins ?? 0) >= 1440 ? 'week' : '5h', percent: percent(one.usedPercent) }]
+      return [{ label: (one.windowDurationMins ?? 0) >= 1440 ? 'week' : '5h', percent: percent(one.usedPercent), ...at(one.resetsAt ? one.resetsAt * 1000 : undefined) }]
     })
   } catch {
     return []
@@ -22,15 +23,15 @@ export const codexLimits = (text: string): Limit[] => {
 
 export const grokLimits = (text: string): Limit[] => {
   try {
-    const data = JSON.parse(text) as { period?: string; usedPercent?: number }
+    const data = JSON.parse(text) as { period?: string; usedPercent?: number; resetsAt?: string }
     if (typeof data.usedPercent !== 'number') return []
-    return [{ label: data.period === 'weekly' ? 'week' : 'month', percent: percent(data.usedPercent) }]
+    return [{ label: data.period === 'weekly' ? 'week' : 'month', percent: percent(data.usedPercent), ...at(data.resetsAt ? Date.parse(data.resetsAt) : undefined) }]
   } catch {
     return []
   }
 }
 
-type Bucket = { window?: string; remaining_fraction?: number }
+type Bucket = { window?: string; remaining_fraction?: number; reset_time?: string }
 
 // Antigravity reports what is left, per model group. The first group is Gemini's.
 export const agyLimits = (text: string): Limit[] => {
@@ -40,7 +41,7 @@ export const agyLimits = (text: string): Limit[] => {
       (group.buckets ?? []).flatMap(bucket => {
         if (typeof bucket.remaining_fraction !== 'number') return []
         const window = bucket.window === 'weekly' ? 'week' : '5h'
-        return [{ label: index === 0 ? window : `Claude ${window}`, percent: percent(100 * (1 - bucket.remaining_fraction)) }]
+        return [{ label: index === 0 ? window : `Claude ${window}`, percent: percent(100 * (1 - bucket.remaining_fraction)), ...at(bucket.reset_time ? Date.parse(bucket.reset_time) : undefined) }]
       }),
     )
   } catch {

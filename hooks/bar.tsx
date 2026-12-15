@@ -1,6 +1,6 @@
 import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
 
-import type { Access, ChatSettings, Engine, Limit, Limits, Meter, Model, Pick, Spend, Target, Team, Tools } from '../types'
+import type { Access, ChatSettings, Engine, Limit, Limits, Meter, Pick, Spend, Target, Team, Tools } from '../types'
 import { logo, ring } from './gauge'
 import type { Mark } from './gauge'
 import { longest, shortest } from './limits'
@@ -22,12 +22,18 @@ const ACCESS = [
   { value: 'full', label: 'Full access' },
 ]
 const TEAM = [
-  { value: 'solo', label: 'Off' },
+  { value: 'solo', label: 'Ultra: off' },
   { value: 'review', label: 'Build + review' },
   { value: 'team', label: 'Plan + build + review' },
   { value: 'council', label: 'Ask all three' },
 ]
 const COMPACT_AT = [0, 50_000, 100_000, 200_000, 400_000]
+const PANELS = [
+  { key: 'limits', label: 'Limits' },
+  { key: 'chat', label: 'This chat' },
+  { key: 'tools', label: 'Tools' },
+  { key: 'options', label: 'Options' },
+]
 
 export type BarView = {
   target: Target
@@ -35,16 +41,19 @@ export type BarView = {
   current: Engine | null
   pick: Pick
   meter: Meter
-  models: Model[]
+  models: string[]
+  modelCount: Record<Engine, number>
   settings: ChatSettings
   limits: Limits
   tools: Tools
   icons: Record<string, string>
   spend: Record<Engine, Spend>
   claude: { context: Meter; limits: Limit[] }
+  now: number
+  open: string[]
   busy: string | null
   confirmFull: boolean
-  isSmall: boolean
+  efforts: string[]
 }
 
 export type BarActions = {
@@ -58,7 +67,7 @@ export type BarActions = {
   compact: (engine: Engine) => void
   restart: (engine: Engine) => void
   refresh: () => void
-  resize: () => void
+  toggle: (panel: string) => void
 }
 
 type Gauge = { key: string; label: string; percent: number | null; text: string }
@@ -72,28 +81,27 @@ const ofPercent = (key: string, label: string, percent: number | null): Gauge =>
 
 const contextGauge = (meter: Meter, fallbackWindow: number | null): Gauge => {
   const window = meter.window ?? fallbackWindow
-  if (!meter.tokens) return ofPercent('context', 'Context', window ? 0 : null)
-  if (!window) return { key: 'context', label: 'Context', percent: null, text: kilo(meter.tokens) }
+  if (!meter.tokens) return ofPercent('context', 'context', window ? 0 : null)
+  if (!window) return { key: 'context', label: 'context', percent: null, text: kilo(meter.tokens) }
 
-  return { ...ofPercent('context', `Context · ${kilo(meter.tokens)}`, Math.round((100 * meter.tokens) / window)) }
+  return ofPercent('context', `context · ${kilo(meter.tokens)}`, Math.round((100 * meter.tokens) / window))
 }
 
 const gaugesOf = (view: BarView): Gauge[] => {
   const { target, current, limits, claude, meter, settings } = view
   if (target === 'off') {
-    const rows = claude.limits
     return [
       contextGauge(claude.context, null),
-      ofPercent('session', 'Session', rows.find(one => one.label === '5h')?.percent ?? null),
-      ofPercent('week', 'Week', rows.find(one => one.label === 'week')?.percent ?? null),
+      ofPercent('session', 'session', claude.limits.find(one => one.label === '5h')?.percent ?? null),
+      ofPercent('week', 'week', claude.limits.find(one => one.label === 'week')?.percent ?? null),
     ]
   }
   if (current) {
     const long = longest(limits, current)
     return [
       contextGauge(meter, settings.compactAt || null),
-      ofPercent('session', 'Session', shortest(limits, current)?.percent ?? null),
-      ofPercent('week', long?.label === 'month' ? 'Month' : 'Week', long?.percent ?? null),
+      ofPercent('session', 'session', shortest(limits, current)?.percent ?? null),
+      ofPercent('week', long?.label === 'month' ? 'month' : 'week', long?.percent ?? null),
     ]
   }
 
@@ -104,22 +112,36 @@ const gaugesOf = (view: BarView): Gauge[] => {
   })
 }
 
+// "in 2d 4h", "in 3h 10m", "now".
+const until = (when: number | undefined, now: number): string => {
+  if (!when) return ''
+  const minutes = Math.round((when - now) / 60_000)
+  if (minutes <= 0) return ' · resets now'
+  const days = Math.floor(minutes / 1440)
+  const hours = Math.floor((minutes % 1440) / 60)
+  return ` · resets in ${days ? `${days}d ${hours}h` : hours ? `${hours}h ${minutes % 60}m` : `${minutes}m`}`
+}
+
+const rowsText = (rows: Limit[], now: number) =>
+  rows.length ? rows.map(row => `${row.label} ${row.percent}%${until(row.resets, now)}`).join('   ') : 'not read yet'
+
 // What this chat has used of each tool, with how far that moved the tool's own limit.
-const chatLine = (view: BarView): string => {
-  if (view.target === 'off') {
-    const { tokens } = view.claude.context
-    return tokens ? `This chat on Claude: ${kilo(tokens)} tokens in context.` : 'This chat has not used Claude yet.'
-  }
-  const parts = ENGINES.flatMap(engine => {
+const chatLines = (view: BarView): string[] => {
+  const lines = [
+    view.claude.context.tokens
+      ? `Claude: ${kilo(view.claude.context.tokens)} tokens in context`
+      : 'Claude: nothing yet',
+  ]
+  for (const engine of ENGINES) {
     const one = view.spend[engine]
-    if (!one.turns) return []
+    if (!one.turns) continue
     const now = longest(view.limits, engine)
     const base = one.base?.find(row => row.label === now?.label)
     const moved = now && base ? ` · ${now.label} +${Math.max(0, now.percent - base.percent)}%` : ''
-    return [`${LABEL[engine]} ${one.turns} ${one.turns === 1 ? 'message' : 'messages'} · ${kilo(one.tokens)} tokens${moved}`]
-  })
+    lines.push(`${LABEL[engine]}: ${one.turns} ${one.turns === 1 ? 'message' : 'messages'} · ${kilo(one.tokens)} tokens${moved}`)
+  }
 
-  return parts.length ? `This chat: ${parts.join('   |   ')}` : 'This chat has not used the other tools yet.'
+  return lines
 }
 
 const toneOf = (rows: Limit[]) => {
@@ -132,116 +154,111 @@ export async function bar($: EngineInterface, e: RenderInput, view: BarView, act
   const { Box, Text, Button, Select } = table
   // The terminal draws no pictures, so it gets the same bar as plain text.
   const Svg = 'Svg' in table ? table.Svg : null
-  const { target, current, pick, models, settings, limits, tools, icons, busy, isSmall } = view
+  const { target, current, pick, models, settings, limits, tools, icons, busy, open, now } = view
   const engine = target === 'off' || target === 'auto' ? null : target
-  const chosen = models.find(one => one.id === pick.model)
-  const efforts = chosen?.efforts ?? [...new Set(models.flatMap(one => one.efforts))]
   const options = (values: string[]) => [DEFAULT, ...values].map(value => ({ value, label: value }))
   const orNull = (value: string) => (value === DEFAULT ? null : value)
   const access = engine ? settings.access[engine] : settings.access.codex
   const gauges = gaugesOf(view)
+  const isOpen = (panel: string) => open.includes(panel)
 
   const title = target === 'off' ? 'Claude' : target === 'auto' ? 'Auto' : LABEL[target]
   const subtitle =
     target === 'off'
-      ? 'Model and effort: use the pickers under the text box'
+      ? 'model and effort: pickers under the text box'
       : target === 'auto'
-        ? 'Picks the best tool for each message'
+        ? 'best tool for each message'
         : `${pick.model ?? 'default model'}${pick.effort ? ` · ${pick.effort}` : ''}`
-
-  const missing = engine && !tools[engine]
   const everyone: { name: string; rows: Limit[] }[] = [
     { name: 'Claude', rows: view.claude.limits },
     ...ENGINES.map(one => ({ name: LABEL[one], rows: limits[one] })),
   ]
 
   return (
-    <Box flexDirection="column" gap="md" padding="md" borderStyle="round" borderDimColor>
-      <Box key="tabs" flexDirection="row" alignItems="center" gap="sm" flexWrap="wrap">
-        {TABS.map(tab => (
-          <Button
-            key={`to-${tab.value}`}
-            label={tab.name}
-            variant={tab.value === target ? 'primary' : 'secondary'}
-            onPress={() => act.choose(tab.value)}
-          >
-            {Svg ? (
-              <Svg
-                source={logo(tab.mark, icons[tab.mark], tab.mark !== 'claude' && tab.mark !== 'auto' && !tools[tab.mark])}
-                alt={tab.name}
-                width={26}
-                height={26}
-              />
-            ) : tab.name}
-          </Button>
-        ))}
-        <Box key="who" flexDirection="column" marginLeft="sm">
-          <Text weight="semibold">{title}</Text>
-          <Text size="caption" dimColor>{subtitle}</Text>
+    <Box flexDirection="column" gap="sm" paddingX="md" paddingY="sm" width="100%" borderStyle="round" borderDimColor>
+      <Box key="top" flexDirection="row" alignItems="center" justifyContent="space-between" gap="lg" flexWrap="wrap" width="100%">
+        <Box key="who" flexDirection="row" alignItems="center" gap="xs">
+          {TABS.map(tab => (
+            <Button key={`to-${tab.value}`} label={tab.name} plain onPress={() => act.choose(tab.value)}>
+              {Svg ? (
+                <Svg
+                  source={logo(tab.mark, icons[tab.mark], tab.mark !== 'claude' && tab.mark !== 'auto' && !tools[tab.mark], tab.value === target)}
+                  alt={tab.name}
+                  width={34}
+                  height={34}
+                />
+              ) : tab.name}
+            </Button>
+          ))}
+          <Box key="name" flexDirection="column" marginLeft="sm">
+            <Text weight="semibold">{title}</Text>
+            <Text size="caption" dimColor>{subtitle}</Text>
+          </Box>
         </Box>
-        <Box key="space" flexGrow={1} />
-        {busy ? <Text color="warning">● {busy}</Text> : null}
-        <Button key="resize" plain dimColor label={isSmall ? 'Show more' : 'Show less'} onPress={() => act.resize()} />
-      </Box>
 
-      {missing ? (
-        <Text key="missing" color="warning">
-          {LABEL[engine]} is not installed on this computer. Install it, sign in once, then press Refresh.
-        </Text>
-      ) : null}
-
-      {!isSmall ? (
-        <Box key="gauges" flexDirection="row" alignItems="center" gap="xl" flexWrap="wrap">
+        <Box key="gauges" flexDirection="row" alignItems="center" justifyContent="space-evenly" gap="xl" flexGrow={1}>
           {gauges.map(gauge => (
             <Box key={gauge.key} flexDirection="row" alignItems="center" gap="sm">
-              {Svg ? <Svg source={ring(gauge.percent)} alt={`${gauge.label} ${gauge.text}`} width={38} height={38} /> : null}
+              {Svg ? <Svg source={ring(gauge.percent)} alt={`${gauge.label} ${gauge.text}`} width={30} height={30} /> : null}
               <Box flexDirection="column">
-                <Text weight="semibold" size="heading" tabular>{gauge.text}</Text>
+                <Text weight="semibold" tabular>{gauge.text}</Text>
                 <Text size="caption" dimColor>{gauge.label}</Text>
               </Box>
             </Box>
           ))}
         </Box>
-      ) : null}
 
-      {!isSmall && target !== 'off' ? (
-        <Box key="controls" flexDirection="row" alignItems="center" gap="lg" flexWrap="wrap">
-          {engine ? (
+        <Box key="chips" flexDirection="row" alignItems="center" gap="xs">
+          {busy ? <Text color="warning">● {busy}</Text> : null}
+          {PANELS.map(panel => (
+            <Button key={`panel-${panel.key}`} plain label={`${isOpen(panel.key) ? '▾' : '▸'} ${panel.label}`} dimColor={!isOpen(panel.key)} onPress={() => act.toggle(panel.key)} />
+          ))}
+          <Button key="refresh" plain label="↻" onPress={() => act.refresh()} />
+        </Box>
+      </Box>
+
+      {target !== 'off' ? (
+        <Box key="cockpit" flexDirection="row" alignItems="center" justifyContent="space-between" gap="lg" flexWrap="wrap" width="100%">
+          <Box key="pickers" flexDirection="row" alignItems="center" gap="md" flexWrap="wrap">
+            {engine ? (
+              <Select
+                key="model"
+                label="Model"
+                value={pick.model ?? DEFAULT}
+                options={options(models)}
+                onSelect={value => act.pick(engine, { model: orNull(value), effort: null })}
+              />
+            ) : null}
+            {engine ? (
+              <Select
+                key="effort"
+                label="Effort"
+                value={pick.effort ?? DEFAULT}
+                options={options(view.efforts)}
+                onSelect={value => act.pick(engine, { effort: orNull(value) })}
+              />
+            ) : null}
+            <Select key="access" label="Access" value={access} options={ACCESS} onSelect={value => act.access(value as Access)} />
+            <Select key="team" value={settings.team} options={TEAM} onSelect={value => act.team(value as Team)} />
+          </Box>
+          <Box key="compacting" flexDirection="row" alignItems="center" gap="md" flexWrap="wrap">
             <Select
-              key="model"
-              label="Model"
-              value={pick.model ?? DEFAULT}
-              options={options(models.map(one => one.id))}
-              onSelect={value => act.pick(engine, { model: orNull(value), effort: null })}
+              key="compactAt"
+              label="Auto-compact"
+              value={String(settings.compactAt)}
+              options={COMPACT_AT.map(n => ({ value: String(n), label: n ? `at ${kilo(n)}` : 'off' }))}
+              onSelect={value => act.compactAt(Number(value))}
             />
-          ) : null}
-          {engine ? (
-            <Select
-              key="effort"
-              label="Effort"
-              value={pick.effort ?? DEFAULT}
-              options={options(efforts)}
-              onSelect={value => act.pick(engine, { effort: orNull(value) })}
-            />
-          ) : null}
-          <Select key="access" label="Access" value={access} options={ACCESS} onSelect={value => act.access(value as Access)} />
-          <Select key="team" label="Ultra" value={settings.team} options={TEAM} onSelect={value => act.team(value as Team)} />
-          <Select
-            key="compactAt"
-            label="Auto-compact"
-            value={String(settings.compactAt)}
-            options={COMPACT_AT.map(n => ({ value: String(n), label: n ? `at ${kilo(n)}` : 'off' }))}
-            onSelect={value => act.compactAt(Number(value))}
-          />
+            {current ? <Button key="compact" variant="primary" label="Compact now" onPress={() => act.compact(current)} /> : null}
+            {current ? <Button key="new" label="New chat" onPress={() => act.restart(current)} /> : null}
+          </Box>
         </Box>
       ) : null}
 
-      {!isSmall && target !== 'off' ? (
-        <Box key="actions" flexDirection="row" alignItems="center" gap="sm" flexWrap="wrap">
-          {current ? <Button key="compact" variant="primary" label="Compact" onPress={() => act.compact(current)} /> : null}
-          {current ? <Button key="new" label="New chat" onPress={() => act.restart(current)} /> : null}
-          <Button key="connectors" label={settings.connectors ? 'Connectors: ask me' : 'Connectors: off'} onPress={() => act.connectors()} />
-        </Box>
+      {engine && !tools[engine] ? (
+        <Text key="missing" color="warning">
+          {LABEL[engine]} is not installed on this computer. Install it, sign in once, then press ↻.
+        </Text>
       ) : null}
 
       {view.confirmFull ? (
@@ -255,20 +272,44 @@ export async function bar($: EngineInterface, e: RenderInput, view: BarView, act
         </Box>
       ) : null}
 
-      {!isSmall ? (
-        <Box key="foot" flexDirection="column" gap="xs">
-          <Text key="chat" size="caption">{chatLine(view)}</Text>
-          <Box key="all" flexDirection="row" alignItems="center" gap="lg" flexWrap="wrap">
-            {everyone.map(one => {
-              const color = toneOf(one.rows)
-              return (
-                <Text key={one.name} size="caption" tabular {...(color ? { color } : { dimColor: true })}>
-                  {one.name} {one.rows.length ? one.rows.map(row => `${row.label} ${row.percent}%`).join(' · ') : '–'}
+      {open.length ? (
+        <Box key="details" flexDirection="row" justifyContent="space-between" alignItems="flex-start" gap="xl" flexWrap="wrap" width="100%">
+          {isOpen('limits') ? (
+            <Box key="d-limits" flexDirection="column" gap="xs">
+              <Text size="caption" weight="semibold" dimColor>LIMITS</Text>
+              {everyone.map(one => {
+                const color = toneOf(one.rows)
+                return (
+                  <Text key={one.name} size="caption" tabular {...(color ? { color } : {})}>
+                    {one.name}: {rowsText(one.rows, now)}
+                  </Text>
+                )
+              })}
+            </Box>
+          ) : null}
+          {isOpen('chat') ? (
+            <Box key="d-chat" flexDirection="column" gap="xs">
+              <Text size="caption" weight="semibold" dimColor>THIS CHAT</Text>
+              {chatLines(view).map(line => <Text key={line} size="caption">{line}</Text>)}
+            </Box>
+          ) : null}
+          {isOpen('tools') ? (
+            <Box key="d-tools" flexDirection="column" gap="xs">
+              <Text size="caption" weight="semibold" dimColor>TOOLS</Text>
+              {ENGINES.map(one => (
+                <Text key={one} size="caption" {...(tools[one] ? {} : { color: 'warning' })}>
+                  {LABEL[one]}: {tools[one] ? `installed · ${view.modelCount[one]} models` : 'not installed'}
                 </Text>
-              )
-            })}
-            <Button key="refresh" plain dimColor label="Refresh" onPress={() => act.refresh()} />
-          </Box>
+              ))}
+              <Text size="caption" dimColor>Logos: {Object.keys(icons).join(', ') || 'none found'}</Text>
+            </Box>
+          ) : null}
+          {isOpen('options') ? (
+            <Box key="d-options" flexDirection="column" gap="xs" alignItems="flex-start">
+              <Text size="caption" weight="semibold" dimColor>OPTIONS</Text>
+              <Button key="connectors" plain label={`${settings.connectors ? '☑' : '☐'} Let the tool use my Claude connectors (asks every time)`} onPress={() => act.connectors()} />
+            </Box>
+          ) : null}
         </Box>
       ) : null}
     </Box>

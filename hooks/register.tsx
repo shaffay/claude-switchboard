@@ -42,7 +42,7 @@ const icons = atom({ plugin: 'switchboard', key: 'icons' } as const, {})
 const busy = atom({ plugin: 'switchboard', key: 'busy' } as const, null)
 const exempt = atom({ plugin: 'switchboard', key: 'exempt' } as const, false)
 const confirmFull = atom({ plugin: 'switchboard', key: 'confirmFull' } as const, false)
-const isSmall = atom({ plugin: 'switchboard', key: 'isSmall' } as const, false)
+const open = atom({ plugin: 'switchboard', key: 'open' } as const, [] as string[])
 
 const SHORTCUTS = [['ag', 'antigravity'], ['cx', 'codex'], ['gk', 'grok']] as const
 // BRIDGE: is the name this opener had before the plugin was called Switchboard.
@@ -467,25 +467,32 @@ export const register: Register = on => {
     const claude = {
       context: { tokens: usage.context.tokens ?? null, window: usage.context.window || null },
       limits: [
-        ...(week5 ? [{ label: '5h', percent: Math.round(week5.percentUsed) }] : []),
-        ...(week7 ? [{ label: 'week', percent: Math.round(week7.percentUsed) }] : []),
+        ...(week5 ? [{ label: '5h', percent: Math.round(week5.percentUsed), ...(week5.resetsAt ? { resets: Date.parse(week5.resetsAt) } : {}) }] : []),
+        ...(week7 ? [{ label: 'week', percent: Math.round(week7.percentUsed), ...(week7.resetsAt ? { resets: Date.parse(week7.resetsAt) } : {}) }] : []),
       ],
     }
+    const all = await read($, catalog)
+    const models = current && target !== 'off' ? all[current] : []
+    const picked = current && target !== 'off' ? (await read($, picks))[current] : NO_PICK
+    const chosen = models.find(one => one.id === picked.model)
     const view = {
       target,
       current: target === 'off' ? null : current,
-      pick: current && target !== 'off' ? (await read($, picks))[current] : NO_PICK,
+      pick: picked,
       meter: current && target !== 'off' ? (await read($, meters))[current] : NO_METER,
-      models: current && target !== 'off' ? (await read($, catalog))[current] : [],
+      models: models.map(one => one.id),
+      efforts: chosen?.efforts ?? [...new Set(models.flatMap(one => one.efforts))],
+      modelCount: { antigravity: all.antigravity.length, codex: all.codex.length, grok: all.grok.length },
       settings: await read($, settings),
       limits: await read($, limits),
       tools: await read($, tools),
       icons: await read($, icons),
       spend: await read($, spend),
       claude,
+      now: await $.clock.now(),
+      open: await read($, open),
       busy: await read($, busy),
       confirmFull: await read($, confirmFull),
-      isSmall: await read($, isSmall),
     }
 
     // Other mods draw here too, so theirs stay above the bar.
@@ -509,7 +516,12 @@ export const register: Register = on => {
       compact: engine => $.clock.after(0, () => void compact($, engine).then(note => $.ui.toast(note))),
       restart: engine => void restart($, engine),
       refresh: () => $.clock.after(0, () => void refreshAll($, true)),
-      resize: () => void read($, isSmall).then(was => $.state.set({ plugin: 'switchboard', key: 'isSmall' } as const, !was)),
+      toggle: panel =>
+        void read($, open).then(was => {
+          void $.state.set({ plugin: 'switchboard', key: 'open' } as const, was.includes(panel) ? was.filter(one => one !== panel) : [...was, panel])
+          // Opening the limits fetches them fresh.
+          if (panel === 'limits' && !was.includes(panel)) $.clock.after(0, () => void refreshLimits($, true))
+        }),
     })
 
     return (

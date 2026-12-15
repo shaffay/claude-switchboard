@@ -9,7 +9,8 @@ export type Meter = { tokens: number | null; window: number | null }
 export type Model = { id: string; efforts: string[]; window: number | null }
 export type Catalog = Record<Engine, Model[]>
 export type Week = { percent: number; resetsAt: string | null }
-export type Limit = { label: string; percent: number }
+// resets: when the window refills, in milliseconds since 1970, when the tool says.
+export type Limit = { label: string; percent: number; resets?: number }
 export type Limits = Record<Engine, Limit[]> & { at: number }
 export type Tools = Record<Engine, string | null>
 // What this chat has used of one tool, and that tool's limits when it first did.
@@ -40,7 +41,8 @@ declare module 'claude-code' {
       busy: string | null
       exempt: boolean
       confirmFull: boolean
-      isSmall: boolean
+      // Which detail panels are open: limits, chat, tools, options.
+      open: string[]
     }
   }
 }

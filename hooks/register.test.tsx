@@ -10,6 +10,7 @@ const stand = (on: Parameters<TestBody>[1], seen: string[], history: string[] = 
   }))
   on('store.get', (_, e) => ({ value: e.key === 'tools' ? tools : undefined }))
   on('store.set', () => ({ value: undefined }))
+  on('clock.now', () => ({ value: 1_000_000 }))
   on('env.get', () => ({ value: '/home/test' }))
   on('fs.exists', () => ({ value: found }))
   on('fs.ancestors', () => ({ value: [] }))
@@ -92,7 +93,7 @@ test('every chat shows the tool logos, a switched one with its controls', async 
   expect((await ui.find({ type: 'Button', key: 'to-codex' })) !== undefined).toBe(true)
   expect((await ui.find({ type: 'Select', key: 'model' })) === undefined).toBe(true)
   await ui.press({ key: 'to-codex' })
-  for (const key of ['model', 'effort', 'access', 'team', 'compactAt']) {
+  for (const key of ["model", "effort", "access", "team", "compactAt"]) {
     expect((await ui.find({ type: 'Select', key })) !== undefined).toBe(true)
   }
   expect((await ui.find({ type: 'Button', key: 'compact' })) !== undefined).toBe(true)
@@ -141,4 +142,16 @@ test('a tool that is not installed says so instead of failing', async ($, on) =>
 
   expect(await turn($, 't1', 'say hello')).toContain('is not installed')
   expect(seen).toEqual([])
+})
+
+test('the detail panels open and close from their toggles', async ($, on) => {
+  stand(on, [])
+
+  const ui = await mount($)
+  expect((await ui.find({ type: 'Box', key: 'details' })) === undefined).toBe(true)
+  await ui.press({ key: 'panel-limits' })
+  expect((await ui.find({ type: 'Box', key: 'd-limits' })) !== undefined).toBe(true)
+  await ui.press({ key: 'panel-limits' })
+  expect((await ui.find({ type: 'Box', key: 'details' })) === undefined).toBe(true)
+  await ui.unmount()
 })

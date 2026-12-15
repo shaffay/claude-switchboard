@@ -8,7 +8,7 @@ const TRACK = '#8a8f9840'
 export const toneColor = (percent: number) => (percent >= 92 ? RED : percent >= 75 ? AMBER : BLUE)
 
 // A hollow ring that fills clockwise from the top.
-export const ring = (percent: number | null, size = 38): string => {
+export const ring = (percent: number | null, size = 30): string => {
   const radius = 15
   const whole = 2 * Math.PI * radius
   const filled = Math.min(100, Math.max(0, percent ?? 0))
@@ -30,11 +30,15 @@ const GLYPH: Record<Mark, { fill: string; body: string }> = {
   auto: { fill: '#7a5af8', body: '<path d="M13 5c.6 4.6 2.4 6.4 7 7-4.6.6-6.4 2.4-7 7-.6-4.6-2.4-6.4-7-7 4.6-.6 6.4-2.4 7-7z" fill="#fff"/>' },
 }
 
-// The tool's own app icon when it could be read, else a stand-in; faded when the tool is missing.
-export const logo = (mark: Mark, png: string | undefined, isMissing: boolean, size = 26): string => {
+// The tool's own app icon when it could be read, else a stand-in. The selection is drawn
+// into the picture, so the button around it can be plain and take no space of its own.
+export const logo = (mark: Mark, png: string | undefined, isMissing: boolean, isActive: boolean, size = 34): string => {
   const inner = png
-    ? `<image href="data:image/png;base64,${png}" width="26" height="26"/>`
-    : `<rect width="26" height="26" rx="6" fill="${GLYPH[mark].fill}"/>${GLYPH[mark].body}`
+    ? `<image href="data:image/png;base64,${png}" x="5" y="5" width="24" height="24"/>`
+    : `<g transform="translate(5 5) scale(0.923)"><rect width="26" height="26" rx="6" fill="${GLYPH[mark].fill}"/>${GLYPH[mark].body}</g>`
+  const mark2 = isActive
+    ? `<rect x="1" y="1" width="32" height="32" rx="9" fill="${BLUE}" fill-opacity="0.16" stroke="${BLUE}" stroke-width="1.5"/>`
+    : ''
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 26 26"><g opacity="${isMissing ? 0.35 : 1}">${inner}</g></svg>`
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 34 34">${mark2}<g opacity="${isMissing ? 0.35 : 1}">${inner}</g></svg>`
 }
