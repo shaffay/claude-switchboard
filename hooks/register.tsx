@@ -53,7 +53,9 @@ const open = atom({ plugin: 'switchboard', key: 'open' } as const, [] as string[
 
 const SHORTCUTS = [['ag', 'antigravity'], ['cx', 'codex'], ['gk', 'grok']] as const
 // BRIDGE: is the name this opener had before the plugin was called Switchboard.
-const OPENER = /^(?:SWITCH|BRIDGE):[ \t]*(antigravity|codex|grok|cursor|auto)\b/im
+const OPENER = /^(?:SWITCH|BRIDGE):[ \t]*(antigravity|codex|grok|cursor|auto|claude)\b/im
+// The same line may go on with a model and an effort: "SWITCH:antigravity gemini-4-carbon high".
+const OPENER_PICK = /^(?:SWITCH|BRIDGE):[ \t]*\w+[ \t]+([a-z0-9][\w.-]*)(?:[ \t]+(low|medium|high|xhigh|max))?[ \t]*$/im
 const NO_NOTHING: Meter = NO_METER
 // A tool that was stopped by its permissions usually says one of these.
 const REFUSED = /permission|not granted|not allowed|denied|approval|sandbox|read-only|network access|refused|can't run|cannot run/i
@@ -592,6 +594,7 @@ export const register: Register = on => {
     let target: Engine | 'auto' | null = null
     let text = ''
     let opened: Target | null = null
+    let chosen = ''
 
     // Only a turn's first step chooses who answers: switching while Claude works must not cut it off.
     if (!e.agentId && typed.has(e.turnId)) {
@@ -599,10 +602,15 @@ export const register: Register = on => {
       typed.delete(e.turnId)
       opened = toTarget(OPENER.exec(text)?.[1] ?? '')
       if (opened) await saveBound($, opened)
+      const [, model, effort = null] = OPENER_PICK.exec(text) ?? []
+      if (model && opened && opened !== 'auto' && opened !== 'off') {
+        await savePick($, opened, { model, effort })
+        chosen = ` · ${model}${effort ? ` · ${effort}` : ''}`
+      }
       target = await linked($)
     }
 
-    if (!target) {
+    if (!target && !opened) {
       const stop = (await read($, exempt)) ? null : await held($)
       if (stop === null) {
         // Claude answering means the other tools have not seen what follows.
@@ -616,7 +624,7 @@ export const register: Register = on => {
 
     let said = ''
     if (opened) {
-      said = `Connected to **${opened === 'auto' ? 'Auto' : opened === 'off' ? 'Claude' : LABEL[opened]}**. Type your message here as usual.`
+      said = `Connected to **${opened === 'auto' ? 'Auto' : opened === 'off' ? 'Claude' : LABEL[opened]}**${chosen}. Type your message here as usual.`
       yield { kind: 'text' as const, index: 0, text: said }
     } else if (!text) {
       said = 'Nothing to send.'
@@ -625,7 +633,7 @@ export const register: Register = on => {
       // Each run of progress lines, and each run of answer text, is a block of its own, in order.
       let block = -1
       let kind: Piece['kind'] | null = null
-      for await (const piece of answer($, target, text)) {
+      for await (const piece of answer($, target!, text)) {
         if (piece.kind !== kind) {
           kind = piece.kind
           block += 1

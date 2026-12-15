@@ -304,3 +304,19 @@ test('a connector runs, unasked, once the switch is on', async ($, on) => {
   expect(calls.length).toBeGreaterThan(0)
   expect(calls.length).toBeLessThanOrEqual(8)
 })
+
+test('the opener line can also choose the model and effort', async ($, on) => {
+  const seen: string[] = []
+  stand(on, seen)
+
+  expect(await turn($, 't1', 'Note:\nSWITCH:grok grok-4.7 xhigh\nmore')).toContain('grok-4.7 · xhigh')
+  await turn($, 't2', 'hello')
+  expect(lastArgv.join(' ')).toContain('-m grok-4.7 --reasoning-effort xhigh')
+})
+
+test('the opener line can hand the chat back to Claude', async ($, on) => {
+  stand(on, [])
+
+  await turn($, 't1', 'SWITCH:grok')
+  expect(await turn($, 't2', 'SWITCH:claude')).toContain('Claude')
+})

@@ -44,7 +44,7 @@ export const agyModels = (text: string): Model[] => {
 export const grokModels = (text: string): Model[] =>
   text.split('\n').flatMap(line => {
     const id = /^\s+[-*] (\S+)/.exec(line)?.[1]
-    return id && id !== 'default' ? [{ id, efforts: ['low', 'medium', 'high'], window: null }] : []
+    return id && id !== 'default' ? [{ id, efforts: ['low', 'medium', 'high', 'xhigh'], window: null }] : []
   })
 
 type CodexModel = {

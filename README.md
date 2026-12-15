@@ -51,6 +51,7 @@ Switchboard finds them in the usual places (`~/.local/bin`, Homebrew, npm, the C
 - Type as usual. Replies appear in the chat.
 - `/switch codex`, `/switch grok`, `/switch antigravity`, `/switch auto`, `/switch claude`
 - `/cx`, `/gk`, `/ag` ask one tool a single question and leave the chat where it is.
+- A message with a line such as `SWITCH:antigravity gemini-4-carbon high` sets the tool, model and effort of a chat. `SWITCH:claude` hands it back.
 - `/switch doctor` lists what was found on this computer, with each tool's limits.
 - While another tool is selected, the model and effort pickers under the text box are ignored; use the bar's own.
 
