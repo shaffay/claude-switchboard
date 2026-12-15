@@ -1,6 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 
 import type { Engine, Limit, Limits, Tools } from '../types'
+import { isWindows } from './tools'
 
 export const NO_LIMITS: Limits = { antigravity: [], codex: [], grok: [], at: 0 }
 const STALE_MS = 5 * 60_000
@@ -62,8 +63,9 @@ export async function readLimits($: EngineInterface, tools: Tools, force: boolea
   const stored = (await $.store.get('limits')) as Limits | undefined
   const now = await $.clock.now()
   if (!force && stored && now - stored.at < STALE_MS) return stored
+  const python = (await isWindows($)) ? ['python.exe'] : ['/usr/bin/env', 'python3']
   const [codex, grok, antigravity] = await Promise.all([
-    tools.codex ? output($, ['/usr/bin/env', 'python3', '-I', `${$.plugin.root}/scripts/codex_limits.py`, tools.codex]) : '',
+    tools.codex ? output($, [...python, '-I', `${$.plugin.root}/scripts/codex_limits.py`, tools.codex]) : '',
     tools.grok ? output($, [tools.grok, 'usage', '--json']) : '',
     tools.antigravity ? output($, [tools.antigravity, 'usage', '--json']) : '',
   ])

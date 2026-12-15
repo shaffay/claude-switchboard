@@ -36,11 +36,44 @@ const FOLDERS = (home: string) => [
   '/usr/bin',
 ]
 
+export async function isWindows($: EngineInterface): Promise<boolean> {
+  return (await $.env.get('OS')) === 'Windows_NT'
+}
+
 export async function homeOf($: EngineInterface): Promise<string> {
+  // A Git Bash HOME (/c/Users/...) is not a path Windows programs can open.
+  if (await isWindows($)) return (await $.env.get('USERPROFILE')) ?? ''
   return (await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE')) ?? ''
 }
 
+async function firstLine($: EngineInterface, argv: string[]): Promise<string> {
+  try {
+    return (await $.process.run(argv, { timeoutMs: 20_000 })).stdout.trim().split(/\r?\n/)[0]?.trim() ?? ''
+  } catch {
+    return ''
+  }
+}
+
+// On Windows only a real .exe is used: a .cmd shim would let cmd.exe reinterpret the prompt.
+async function lookupWindows($: EngineInterface, engine: Engine, home: string): Promise<string | null> {
+  const folders = [`${home}\\.local\\bin`, `${home}\\.grok\\bin`, `${home}\\.cargo\\bin`, `${home}\\.bun\\bin`, `${home}\\AppData\\Local\\Microsoft\\WinGet\\Links`]
+  for (const dir of folders) {
+    for (const name of NAMES[engine]) if (await $.fs.exists(`${dir}\\${name}.exe`)) return `${dir}\\${name}.exe`
+  }
+  for (const name of NAMES[engine]) {
+    const found = await firstLine($, ['where.exe', `${name}.exe`])
+    if (/^[A-Za-z]:\\.*\.exe$/i.test(found)) return found
+  }
+  if (engine !== 'codex') return null
+  // The ChatGPT app from the Microsoft Store carries its own Codex.
+  const app = await firstLine($, ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', '(Get-AppxPackage -Name OpenAI.Codex | Sort-Object Version -Descending | Select-Object -First 1).InstallLocation'])
+  const inside = app ? `${app}\\app\\resources\\codex.exe` : ''
+
+  return inside && (await $.fs.exists(inside)) ? inside : null
+}
+
 async function lookup($: EngineInterface, engine: Engine, home: string): Promise<string | null> {
+  if (await isWindows($)) return lookupWindows($, engine, home)
   const guesses = [...EXTRA[engine], ...FOLDERS(home).flatMap(dir => NAMES[engine].map(name => `${dir}/${name}`))]
   for (const path of guesses) if (await $.fs.exists(path)) return path
   // Anything else on the person's own PATH.

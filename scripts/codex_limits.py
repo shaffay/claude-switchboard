@@ -1,8 +1,9 @@
 # Asks Codex's own app server for the plan limits. Prints the rateLimits object.
-import json, select, subprocess, sys, time
+import json, queue, subprocess, sys, threading, time
 
 proc = subprocess.Popen([sys.argv[1], 'app-server'], stdin=subprocess.PIPE,
-                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding='utf-8')
+lines = queue.Queue()
 
 
 def send(message):
@@ -10,16 +11,26 @@ def send(message):
     proc.stdin.flush()
 
 
+# A thread reads the pipe, because Windows cannot select() on one.
+def pump():
+    for line in proc.stdout:
+        lines.put(line)
+    lines.put(None)
+
+
+threading.Thread(target=pump, daemon=True).start()
+
 try:
     send({'id': 1, 'method': 'initialize', 'params': {'clientInfo': {'name': 'switchboard', 'version': '1'}}})
     send({'method': 'initialized'})
     send({'id': 2, 'method': 'account/rateLimits/read'})
     end = time.time() + 30
     while time.time() < end:
-        if not select.select([proc.stdout], [], [], 1)[0]:
+        try:
+            line = lines.get(timeout=1)
+        except queue.Empty:
             continue
-        line = proc.stdout.readline()
-        if not line:
+        if line is None:
             break
         reply = json.loads(line)
         if reply.get('id') == 2:

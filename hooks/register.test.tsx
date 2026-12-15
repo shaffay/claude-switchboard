@@ -5,6 +5,7 @@ const STEP = { index: 0, model: 'claude', messageCount: 1 }
 let lastArgv: readonly string[] = []
 let pieces: string[] | null = null
 let storeValues: Record<string, unknown> = {}
+let onWindows = false
 const TOOLS = { paths: { codex: '/home/test/.local/bin/codex', grok: '/home/test/.local/bin/grok', antigravity: null } }
 
 const stand = (on: Parameters<TestBody>[1], seen: string[], history: string[] = [], weekUsed = 10, tools: unknown = TOOLS, found = true, reply?: string) => {
@@ -16,8 +17,8 @@ const stand = (on: Parameters<TestBody>[1], seen: string[], history: string[] = 
   on('store.get', (_, e) => ({ value: e.key === 'tools' ? tools : storeValues[e.key] }))
   on('store.set', () => ({ value: undefined }))
   on('clock.now', () => ({ value: 1_000_000 }))
-  on('env.get', () => ({ value: '/home/test' }))
-  on('fs.exists', () => ({ value: found }))
+  on('env.get', (_, e) => ({ value: !onWindows ? '/home/test' : e.name === 'OS' ? 'Windows_NT' : e.name === 'USERPROFILE' ? 'C:\\Users\\test' : undefined }))
+  on('fs.exists', (_, e) => ({ value: onWindows ? e.path.endsWith('\\.local\\bin\\grok.exe') : found }))
   on('fs.ancestors', () => ({ value: [] }))
   on('session.cwd', () => ({ value: '/work' }))
   on('session.messages', () => ({
@@ -234,4 +235,18 @@ test('the bar folds down to one row and comes back from the arrow', async ($, on
   await ui.press({ key: 'show' })
   expect((await ui.find({ type: 'Button', key: 'to-codex' })) !== undefined).toBe(true)
   await ui.unmount()
+})
+
+test('on Windows a tool is found as an .exe and run by its full path', async ($, on) => {
+  const seen: string[] = []
+  onWindows = true
+  stand(on, seen, [], 10, {})
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  try {
+    await turn($, 't1', 'SWITCH:grok')
+    expect(await turn($, 't2', 'say hello')).toBe('hello from grok')
+    expect(seen).toEqual(['C:\\Users\\test\\.local\\bin\\grok.exe'])
+  } finally {
+    onWindows = false
+  }
 })

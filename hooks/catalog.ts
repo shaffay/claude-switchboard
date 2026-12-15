@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 
 import type { Catalog, Meter, Model, Tools } from '../types'
-import { homeOf } from './tools'
+import { homeOf, isWindows } from './tools'
 
 export const NO_CATALOG: Catalog = { antigravity: [], codex: [], grok: [] }
 export const NO_METER: Meter = { tokens: null, window: null }
@@ -10,6 +10,14 @@ const EFFORT = /-(low|medium|high|xhigh|max)$/
 async function output($: EngineInterface, argv: string[]) {
   try {
     return (await $.process.run(argv, { timeoutMs: 60_000 })).stdout
+  } catch {
+    return ''
+  }
+}
+
+async function textOf($: EngineInterface, path: string): Promise<string> {
+  try {
+    return await $.fs.read(path)
   } catch {
     return ''
   }
@@ -66,7 +74,7 @@ export const codexModels = (text: string): Model[] => {
 export async function loadCatalog($: EngineInterface, tools: Tools): Promise<Catalog> {
   const [antigravity, codex, grok] = await Promise.all([
     tools.antigravity ? output($, [tools.antigravity, 'models']) : '',
-    tools.codex ? output($, ['/bin/cat', `${await codexHome($)}/models_cache.json`]) : '',
+    tools.codex ? textOf($, `${await codexHome($)}/models_cache.json`) : '',
     tools.grok ? output($, [tools.grok, 'models']) : '',
   ])
 
@@ -76,9 +84,17 @@ export async function loadCatalog($: EngineInterface, tools: Tools): Promise<Cat
 // Codex writes exact context figures into its own session file.
 export async function codexMeter($: EngineInterface, id: string): Promise<Meter> {
   const home = await codexHome($)
-  const file = (await output($, ['/usr/bin/find', `${home}/sessions`, '-name', `*${id}.jsonl`])).trim().split('\n')[0]
+  if (!/^[\w-]+$/.test(id)) return NO_METER
+  const onWindows = await isWindows($)
+  const found = onWindows
+    ? await output($, ['where.exe', '/R', `${home}/sessions`.replaceAll('/', '\\'), `*${id}.jsonl`])
+    : await output($, ['/usr/bin/find', `${home}/sessions`, '-name', `*${id}.jsonl`])
+  const file = found.trim().split(/\r?\n/)[0]
   if (!file) return NO_METER
-  const last = (await output($, ['/usr/bin/grep', '"token_count"', file])).trim().split('\n').at(-1)
+  const rows = onWindows
+    ? await output($, ['findstr.exe', '/L', '/C:token_count', file])
+    : await output($, ['/usr/bin/grep', '"token_count"', file])
+  const last = rows.trim().split(/\r?\n/).at(-1)
   try {
     const { payload } = JSON.parse(last ?? '') as {
       payload: { info?: { last_token_usage?: { total_tokens?: number }; model_context_window?: number } }
